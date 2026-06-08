@@ -1,0 +1,181 @@
+"""Agent adapter execution for task implementation."""
+
+from __future__ import annotations
+
+import subprocess
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Optional, Protocol, runtime_checkable
+
+from scopewrite.db.schema import connect
+from scopewrite.prompt_gen import list_generated_prompts, load_task_prompt
+from scopewrite.state import STATE_DIR
+
+
+@runtime_checkable
+class AgentAdapter(Protocol):
+    name: str
+
+    def check_available(self) -> bool: ...
+    def build_command(self, prompt: str, cwd: Path) -> list[str]: ...
+
+
+class ClaudeCodeAdapter:
+    name = "claude-code"
+
+    def check_available(self) -> bool:
+        try:
+            result = subprocess.run(
+                ["claude", "--version"],
+                capture_output=True,
+                timeout=10,
+            )
+            return result.returncode == 0
+        except (FileNotFoundError, subprocess.TimeoutExpired):
+            return False
+
+    def build_command(self, prompt: str, cwd: Path) -> list[str]:
+        return ["claude", "-p", prompt]
+
+
+ADAPTERS: dict[str, AgentAdapter] = {
+    "claude-code": ClaudeCodeAdapter(),
+}
+
+
+def _get_adapter(adapter_name: str) -> AgentAdapter:
+    if adapter_name not in ADAPTERS:
+        raise RuntimeError(
+            f"Unknown agent adapter '{adapter_name}'. Available: {', '.join(ADAPTERS)}"
+        )
+    return ADAPTERS[adapter_name]
+
+
+def transcripts_dir(project_root: Path) -> Path:
+    return project_root / STATE_DIR / "transcripts"
+
+
+def _record_run_start(project_root: Path, task_id: str, agent: str, transcript_path: str) -> int:
+    conn = connect(project_root)
+    cur = conn.execute(
+        "INSERT INTO runs (task_id, agent, status, transcript_path) VALUES (?, ?, 'running', ?)",
+        (task_id, agent, transcript_path),
+    )
+    conn.commit()
+    run_id = cur.lastrowid
+    conn.close()
+    return run_id
+
+
+def _record_run_finish(project_root: Path, run_id: int, exit_code: int) -> None:
+    status = "done" if exit_code == 0 else "failed"
+    conn = connect(project_root)
+    conn.execute(
+        "UPDATE runs SET status = ?, exit_code = ?, finished_at = datetime('now') WHERE id = ?",
+        (status, exit_code, run_id),
+    )
+    conn.commit()
+    conn.close()
+
+
+def _update_task_status(project_root: Path, task_id: str, status: str) -> None:
+    conn = connect(project_root)
+    if status == "in_progress":
+        conn.execute(
+            "UPDATE tasks SET status = ?, started_at = datetime('now') WHERE task_id = ?",
+            (status, task_id),
+        )
+    elif status == "done":
+        conn.execute(
+            "UPDATE tasks SET status = ?, completed_at = datetime('now') WHERE task_id = ?",
+            (status, task_id),
+        )
+    else:
+        conn.execute("UPDATE tasks SET status = ? WHERE task_id = ?", (status, task_id))
+    conn.commit()
+    conn.close()
+
+
+def run_task(
+    project_root: Path,
+    task_id: str,
+    adapter_name: str = "claude-code",
+) -> int:
+    """Execute a task using the specified agent adapter. Returns exit code."""
+    entries = list_generated_prompts(project_root)
+    match = next(((pid, tid, path) for pid, tid, path in entries if tid == task_id), None)
+    if match is None:
+        raise RuntimeError(
+            f"No prompt found for task '{task_id}'. Run 'sw prompts generate' first."
+        )
+    phase_id, _tid, prompt_path = match
+
+    prompt = load_task_prompt(project_root, phase_id, task_id)
+    if prompt is None:
+        raise RuntimeError(f"Prompt file missing: {prompt_path}")
+
+    adapter = _get_adapter(adapter_name)
+    if not adapter.check_available():
+        raise RuntimeError(
+            f"Agent '{adapter_name}' not found.\n"
+            "Install Claude Code CLI: npm i -g @anthropic-ai/claude-code"
+        )
+
+    t_dir = transcripts_dir(project_root) / task_id
+    t_dir.mkdir(parents=True, exist_ok=True)
+    ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S")
+    transcript_path = t_dir / f"{ts}.txt"
+
+    run_id = _record_run_start(project_root, task_id, adapter.name, str(transcript_path))
+    _update_task_status(project_root, task_id, "in_progress")
+
+    cmd = adapter.build_command(prompt, project_root)
+    transcript_lines: list[str] = []
+
+    try:
+        proc = subprocess.Popen(
+            cmd,
+            cwd=str(project_root),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+        )
+        assert proc.stdout is not None
+        for line in proc.stdout:
+            sys.stdout.write(line)
+            sys.stdout.flush()
+            transcript_lines.append(line)
+        proc.wait()
+        exit_code = proc.returncode
+    except Exception as exc:
+        transcript_path.write_text(f"ERROR: {exc}\n", encoding="utf-8")
+        _record_run_finish(project_root, run_id, 1)
+        _update_task_status(project_root, task_id, "failed")
+        raise RuntimeError(f"Agent execution failed: {exc}") from exc
+
+    transcript_path.write_text("".join(transcript_lines), encoding="utf-8")
+    _record_run_finish(project_root, run_id, exit_code)
+    _update_task_status(project_root, task_id, "done" if exit_code == 0 else "failed")
+    return exit_code
+
+
+def find_next_task(project_root: Path) -> Optional[str]:
+    """Return the task_id of the first task with status 'planned', or None."""
+    conn = connect(project_root)
+    row = conn.execute(
+        "SELECT task_id FROM tasks WHERE status = 'planned' ORDER BY id LIMIT 1"
+    ).fetchone()
+    conn.close()
+    return row["task_id"] if row else None
+
+
+def list_runs(project_root: Path) -> list[dict]:
+    """Return all runs ordered by started_at descending."""
+    conn = connect(project_root)
+    rows = conn.execute(
+        "SELECT id, task_id, agent, status, exit_code, started_at, finished_at "
+        "FROM runs ORDER BY id DESC"
+    ).fetchall()
+    conn.close()
+    return [dict(r) for r in rows]

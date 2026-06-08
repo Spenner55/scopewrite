@@ -36,12 +36,17 @@ class AnthropicConfig(BaseModel):
     max_tokens: int = 4096
 
 
+class ValidationConfig(BaseModel):
+    cmd: str = ""
+
+
 class ScopeWriteConfig(BaseModel):
     version: str = "1"
     agent: AgentConfig = Field(default_factory=AgentConfig)
     git: GitConfig = Field(default_factory=GitConfig)
     safety: SafetyConfig = Field(default_factory=SafetyConfig)
     anthropic: AnthropicConfig = Field(default_factory=AnthropicConfig)
+    validation: ValidationConfig = Field(default_factory=ValidationConfig)
 
 
 GLOBAL_CONFIG_DIR = Path.home() / ".scopewrite"

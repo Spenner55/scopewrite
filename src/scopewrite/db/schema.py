@@ -53,6 +53,24 @@ CREATE TABLE IF NOT EXISTS blueprints (
     approved    INTEGER NOT NULL DEFAULT 0,
     approved_at TEXT
 );
+
+CREATE TABLE IF NOT EXISTS validations (
+    id          INTEGER PRIMARY KEY,
+    task_id     TEXT NOT NULL,
+    command     TEXT NOT NULL,
+    status      TEXT NOT NULL,
+    exit_code   INTEGER,
+    output      TEXT,
+    created_at  TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS commits (
+    id          INTEGER PRIMARY KEY,
+    task_id     TEXT NOT NULL,
+    message     TEXT NOT NULL,
+    sha         TEXT NOT NULL DEFAULT '',
+    created_at  TEXT NOT NULL DEFAULT (datetime('now'))
+);
 """
 
 

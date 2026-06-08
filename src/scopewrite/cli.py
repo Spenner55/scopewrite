@@ -4,17 +4,23 @@ from __future__ import annotations
 
 import typer
 
+from scopewrite.commands.audit import cmd_audit_show
 from scopewrite.commands.blueprint import (
     cmd_blueprint_approve,
     cmd_blueprint_generate,
     cmd_blueprint_list,
 )
+from scopewrite.commands.commit import cmd_commit_list, cmd_commit_task
 from scopewrite.commands.doctor import cmd_doctor
 from scopewrite.commands.init import cmd_init
 from scopewrite.commands.new import cmd_new
+from scopewrite.commands.plan import cmd_plan_approve, cmd_plan_generate, cmd_plan_list
+from scopewrite.commands.prompts import cmd_prompts_generate, cmd_prompts_list, cmd_prompts_show
+from scopewrite.commands.run import cmd_run_list, cmd_run_next, cmd_run_task
 from scopewrite.commands.scaffold import cmd_scaffold
 from scopewrite.commands.status import cmd_status
 from scopewrite.commands.templates import cmd_templates_list, cmd_templates_show
+from scopewrite.commands.validate import cmd_validate_list, cmd_validate_run
 from scopewrite.config import ensure_global_config
 
 app = typer.Typer(
@@ -35,6 +41,36 @@ blueprint_app = typer.Typer(
     no_args_is_help=True,
 )
 app.add_typer(blueprint_app, name="blueprint")
+
+plan_app = typer.Typer(
+    help="Generate and approve the implementation plan.",
+    no_args_is_help=True,
+)
+app.add_typer(plan_app, name="plan")
+
+prompts_app = typer.Typer(
+    help="Generate and inspect per-task prompt files.",
+    no_args_is_help=True,
+)
+app.add_typer(prompts_app, name="prompts")
+
+run_app = typer.Typer(
+    help="Execute tasks using agent adapters (Claude Code, etc.).",
+    no_args_is_help=True,
+)
+app.add_typer(run_app, name="run")
+
+validate_app = typer.Typer(
+    help="Run validation commands and view results.",
+    no_args_is_help=True,
+)
+app.add_typer(validate_app, name="validate")
+
+commit_app = typer.Typer(
+    help="Commit task changes to git with an approval gate.",
+    no_args_is_help=True,
+)
+app.add_typer(commit_app, name="commit")
 
 
 @app.callback()
@@ -105,6 +141,109 @@ def blueprint_approve(
 ) -> None:
     """Approve one or all blueprints."""
     cmd_blueprint_approve(name=name, all_blueprints=all_blueprints)
+
+
+@plan_app.command("generate")
+def plan_generate(
+    model: str = typer.Option(None, "--model", "-m", help="Override Claude model for this run"),
+) -> None:
+    """Generate an implementation plan from approved blueprints."""
+    cmd_plan_generate(model=model)
+
+
+@plan_app.command("list")
+def plan_list() -> None:
+    """List phases and tasks with their status."""
+    cmd_plan_list()
+
+
+@plan_app.command("approve")
+def plan_approve() -> None:
+    """Approve the plan to unlock agent execution."""
+    cmd_plan_approve()
+
+
+@prompts_app.command("generate")
+def prompts_generate() -> None:
+    """Generate per-task prompt files from the approved plan."""
+    cmd_prompts_generate()
+
+
+@prompts_app.command("list")
+def prompts_list() -> None:
+    """List all generated task prompt files."""
+    cmd_prompts_list()
+
+
+@prompts_app.command("show")
+def prompts_show(
+    task_id: str = typer.Argument(..., help="Task ID to display (e.g. p1-t2)"),
+) -> None:
+    """Print the prompt for a specific task."""
+    cmd_prompts_show(task_id)
+
+
+@run_app.command("task")
+def run_task_cmd(
+    task_id: str = typer.Argument(..., help="Task ID to run (e.g. p1-t1)"),
+    adapter: str = typer.Option("claude-code", "--adapter", "-a", help="Agent adapter to use"),
+) -> None:
+    """Execute a specific task using an agent adapter."""
+    cmd_run_task(task_id, adapter)
+
+
+@run_app.command("next")
+def run_next_cmd(
+    adapter: str = typer.Option("claude-code", "--adapter", "-a", help="Agent adapter to use"),
+) -> None:
+    """Execute the next pending task."""
+    cmd_run_next(adapter)
+
+
+@run_app.command("list")
+def run_list_cmd() -> None:
+    """Show run history."""
+    cmd_run_list()
+
+
+@validate_app.command("run")
+def validate_run(
+    task_id: str = typer.Argument(None, help="Task ID to validate (e.g. p1-t1). Defaults to 'global'."),
+    cmd: str = typer.Option(None, "--cmd", "-c", help="Command to run (e.g. 'npm test')"),
+) -> None:
+    """Run a validation command and record the result."""
+    cmd_validate_run(task_id, cmd)
+
+
+@validate_app.command("list")
+def validate_list() -> None:
+    """List all validation results."""
+    cmd_validate_list()
+
+
+@app.command("audit")
+def audit(
+    task_id: str = typer.Argument(..., help="Task ID to audit (e.g. p1-t1)"),
+    full: bool = typer.Option(False, "--full", "-f", help="Show full diff and transcript"),
+) -> None:
+    """Show git diff and agent transcript for a completed task."""
+    cmd_audit_show(task_id, full)
+
+
+@commit_app.command("task")
+def commit_task_cmd(
+    task_id: str = typer.Argument(..., help="Task ID to commit changes for (e.g. p1-t1)"),
+    message: str = typer.Option(None, "--message", "-m", help="Override the commit message"),
+    yes: bool = typer.Option(False, "--yes", "-y", help="Skip approval prompt"),
+) -> None:
+    """Stage and commit changes for a task."""
+    cmd_commit_task(task_id, message, yes)
+
+
+@commit_app.command("list")
+def commit_list() -> None:
+    """List commits recorded by ScopeWrite."""
+    cmd_commit_list()
 
 
 @templates_app.command("list")
