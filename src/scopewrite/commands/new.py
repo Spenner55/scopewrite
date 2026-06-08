@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import Optional
 
@@ -10,6 +11,9 @@ from rich.prompt import Prompt
 
 from scopewrite import console as c
 from scopewrite.console import console
+from scopewrite.presets import PRESETS
+from scopewrite.scaffold import create_project
+from scopewrite.templates import available_template_ids
 
 _STACKS = {
     "1": ("react-express-postgres", "React + Vite + Express + PostgreSQL + Prisma"),
@@ -37,10 +41,8 @@ _BILLING_MODES = {
 
 
 def cmd_new(
-    idea: Optional[str] = typer.Option(None, "--idea", help="One-line SaaS app idea"),
-    from_blueprint: Optional[Path] = typer.Option(
-        None, "--from-blueprint", help="Path to a master blueprint markdown file"
-    ),
+    idea: Optional[str] = None,
+    from_blueprint: Optional[Path] = None,
 ) -> None:
     """Start a guided new SaaS app creation flow."""
     c.rule("ScopeWrite — New App")
@@ -59,21 +61,29 @@ def cmd_new(
         if not from_blueprint.exists():
             c.error(f"Blueprint file not found: {from_blueprint}")
             raise typer.Exit(1)
-        app_idea = f"[from blueprint: {from_blueprint}]"
+        app_idea = from_blueprint.read_text(encoding="utf-8").strip()
         c.info(f"Using blueprint: {from_blueprint}")
     else:
         app_idea = Prompt.ask("[prompt]Describe the SaaS idea[/prompt]")
 
     # Stack
+    ready_ids = set(available_template_ids())
     c.heading("Choose stack")
-    for key, (_, label) in _STACKS.items():
-        console.print(f"  {key}. {label}")
+    for key, (sid, label) in _STACKS.items():
+        ready = " [green](ready)[/green]" if sid in ready_ids else " [dim](not ready)[/dim]"
+        console.print(f"  {key}. {label}{ready}")
     console.print("  3. Cancel")
     stack_choice = Prompt.ask("[prompt]Stack[/prompt]", choices=["1", "2", "3"], default="1")
     if stack_choice == "3":
         c.muted("Cancelled.")
         raise typer.Exit(0)
     stack_id, stack_label = _STACKS[stack_choice]
+
+    if stack_id not in ready_ids:
+        c.warn(f"Preset {stack_label!r} has no template files yet.")
+        c.muted("Only react-express-postgres is available in V1. Switching to it.")
+        stack_id = "react-express-postgres"
+        stack_label = PRESETS[stack_id].name
 
     # Size
     c.heading("Choose app size")
@@ -108,12 +118,36 @@ def cmd_new(
     console.print(f"  [bold]Billing:[/bold] {billing_id}")
     console.print()
 
+    parent = Path(os.getcwd())
+    console.print(f"  [bold]Location:[/bold] {parent / app_name.lower().replace(' ', '-')}")
+    console.print()
+
     if not typer.confirm("Create project?", default=False):
         c.muted("Cancelled.")
         raise typer.Exit(0)
 
-    # Placeholder — scaffold + blueprint generation will be added in Phase 2-5
-    c.info("Project creation is not yet implemented — this is the Phase 1 intake placeholder.")
-    c.muted("Intake collected:")
-    c.muted(f"  app={app_name}, stack={stack_id}, size={size_id}, auth={auth_id}, billing={billing_id}")
-    c.muted("Run [bold]sw doctor[/bold] to check your environment before next steps.")
+    c.info("Creating project…")
+
+    try:
+        project_dir = create_project(
+            name=app_name,
+            idea=app_idea,
+            stack_id=stack_id,
+            auth_mode=auth_id,
+            billing_mode=billing_id,
+            app_size=size_id,
+            parent_dir=parent,
+        )
+    except (ValueError, FileExistsError, RuntimeError) as exc:
+        c.error(str(exc))
+        raise typer.Exit(1) from exc
+
+    c.rule("Project Created")
+    c.success(f"Project ready: {project_dir}")
+    console.print()
+    console.print(f"  cd {project_dir.name}")
+    console.print("  cat README.md           # setup instructions")
+    console.print("  sw status               # project state")
+    console.print("  sw templates list       # stack details")
+    console.print()
+    c.muted("Next step: review blueprints in .scopewrite/blueprints/ once generated.")

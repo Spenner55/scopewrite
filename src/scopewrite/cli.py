@@ -7,7 +7,9 @@ import typer
 from scopewrite.commands.doctor import cmd_doctor
 from scopewrite.commands.init import cmd_init
 from scopewrite.commands.new import cmd_new
+from scopewrite.commands.scaffold import cmd_scaffold
 from scopewrite.commands.status import cmd_status
+from scopewrite.commands.templates import cmd_templates_list, cmd_templates_show
 from scopewrite.config import ensure_global_config
 
 app = typer.Typer(
@@ -16,6 +18,12 @@ app = typer.Typer(
     no_args_is_help=True,
     rich_markup_mode="rich",
 )
+
+templates_app = typer.Typer(
+    help="Browse and inspect available stack presets.",
+    no_args_is_help=True,
+)
+app.add_typer(templates_app, name="templates")
 
 
 @app.callback()
@@ -44,6 +52,15 @@ def new(
     cmd_new(idea=idea, from_blueprint=bp)
 
 
+@app.command("scaffold")
+def scaffold(
+    name: str = typer.Option(None, "--name", "-n", help="App name"),
+    stack: str = typer.Option(None, "--stack", "-s", help="Stack preset ID"),
+) -> None:
+    """Create a new project from a stack preset (quick, no guided flow)."""
+    cmd_scaffold(name=name, stack_id=stack)
+
+
 @app.command("doctor")
 def doctor() -> None:
     """Check environment for required tools."""
@@ -54,3 +71,17 @@ def doctor() -> None:
 def status() -> None:
     """Show current project state."""
     cmd_status()
+
+
+@templates_app.command("list")
+def templates_list() -> None:
+    """List available stack presets."""
+    cmd_templates_list()
+
+
+@templates_app.command("show")
+def templates_show(
+    template_id: str = typer.Argument(..., help="Stack preset ID"),
+) -> None:
+    """Show details for a stack preset."""
+    cmd_templates_show(template_id)
