@@ -108,6 +108,12 @@ def cmd_new(
     )
     billing_id, _ = _BILLING_MODES[billing_choice]
 
+    # Phase 3 — optional richer intake fields
+    c.heading("Optional: richer context (helps blueprint generation — press Enter to skip)")
+    target_user = Prompt.ask("[prompt]Who is the target user?[/prompt]", default="")
+    problem = Prompt.ask("[prompt]What problem does it solve?[/prompt]", default="")
+    core_workflow = Prompt.ask("[prompt]Core workflow in one sentence?[/prompt]", default="")
+
     # Preview
     c.rule("Plan Preview")
     console.print(f"  [bold]Name:[/bold]    {app_name}")
@@ -137,6 +143,9 @@ def cmd_new(
             billing_mode=billing_id,
             app_size=size_id,
             parent_dir=parent,
+            target_user=target_user,
+            problem=problem,
+            core_workflow=core_workflow,
         )
     except (ValueError, FileExistsError, RuntimeError) as exc:
         c.error(str(exc))

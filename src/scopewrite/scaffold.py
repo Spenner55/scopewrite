@@ -33,6 +33,9 @@ def create_project(
     billing_mode: str,
     app_size: str,
     parent_dir: Path,
+    target_user: str = "",
+    problem: str = "",
+    core_workflow: str = "",
 ) -> Path:
     """
     Create a new ScopeWrite project folder.
@@ -85,10 +88,14 @@ def create_project(
         billing_mode=billing_mode,
         app_size=app_size,
         idea=idea,
+        target_user=target_user,
+        problem=problem,
+        core_workflow=core_workflow,
     )
     init_project_state(target, profile)
 
-    _save_intake(target, slug, idea, stack_id, auth_mode, billing_mode, app_size)
+    _save_intake(target, slug, idea, stack_id, auth_mode, billing_mode, app_size,
+                 target_user, problem, core_workflow)
 
     return target
 
@@ -115,19 +122,27 @@ def _save_intake(
     auth_mode: str,
     billing_mode: str,
     app_size: str,
+    target_user: str = "",
+    problem: str = "",
+    core_workflow: str = "",
 ) -> None:
     state_dir = project_dir / ".scopewrite"
     state_dir.mkdir(exist_ok=True)
-    intake = {
-        "app": {
-            "name": name,
-            "idea": idea,
-            "stack_preset": stack_id,
-            "auth_mode": auth_mode,
-            "billing_mode": billing_mode,
-            "app_size": app_size,
-            "deployment_target": "local_only",
-        }
+    app_data: dict[str, str] = {
+        "name": name,
+        "idea": idea,
+        "stack_preset": stack_id,
+        "auth_mode": auth_mode,
+        "billing_mode": billing_mode,
+        "app_size": app_size,
+        "deployment_target": "local_only",
     }
+    if target_user:
+        app_data["target_user"] = target_user
+    if problem:
+        app_data["problem"] = problem
+    if core_workflow:
+        app_data["core_workflow"] = core_workflow
+    intake = {"app": app_data}
     with (state_dir / "intake.yml").open("w") as f:
         yaml.dump(intake, f, default_flow_style=False)

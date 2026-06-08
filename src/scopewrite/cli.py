@@ -4,6 +4,11 @@ from __future__ import annotations
 
 import typer
 
+from scopewrite.commands.blueprint import (
+    cmd_blueprint_approve,
+    cmd_blueprint_generate,
+    cmd_blueprint_list,
+)
 from scopewrite.commands.doctor import cmd_doctor
 from scopewrite.commands.init import cmd_init
 from scopewrite.commands.new import cmd_new
@@ -24,6 +29,12 @@ templates_app = typer.Typer(
     no_args_is_help=True,
 )
 app.add_typer(templates_app, name="templates")
+
+blueprint_app = typer.Typer(
+    help="Generate, list, and approve project blueprints.",
+    no_args_is_help=True,
+)
+app.add_typer(blueprint_app, name="blueprint")
 
 
 @app.callback()
@@ -71,6 +82,29 @@ def doctor() -> None:
 def status() -> None:
     """Show current project state."""
     cmd_status()
+
+
+@blueprint_app.command("generate")
+def blueprint_generate(
+    model: str = typer.Option(None, "--model", "-m", help="Override Claude model for this run"),
+) -> None:
+    """Generate all blueprint documents using Claude."""
+    cmd_blueprint_generate(model=model)
+
+
+@blueprint_app.command("list")
+def blueprint_list() -> None:
+    """List blueprints and their approval status."""
+    cmd_blueprint_list()
+
+
+@blueprint_app.command("approve")
+def blueprint_approve(
+    name: str = typer.Argument(None, help="Blueprint filename to approve (e.g. product.md)"),
+    all_blueprints: bool = typer.Option(False, "--all", "-a", help="Approve all generated blueprints"),
+) -> None:
+    """Approve one or all blueprints."""
+    cmd_blueprint_approve(name=name, all_blueprints=all_blueprints)
 
 
 @templates_app.command("list")

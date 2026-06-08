@@ -31,11 +31,17 @@ class SafetyConfig(BaseModel):
     require_commit_approval: bool = True
 
 
+class AnthropicConfig(BaseModel):
+    model: str = "claude-opus-4-8"
+    max_tokens: int = 4096
+
+
 class ScopeWriteConfig(BaseModel):
     version: str = "1"
     agent: AgentConfig = Field(default_factory=AgentConfig)
     git: GitConfig = Field(default_factory=GitConfig)
     safety: SafetyConfig = Field(default_factory=SafetyConfig)
+    anthropic: AnthropicConfig = Field(default_factory=AnthropicConfig)
 
 
 GLOBAL_CONFIG_DIR = Path.home() / ".scopewrite"

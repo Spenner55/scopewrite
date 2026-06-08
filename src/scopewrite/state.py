@@ -23,6 +23,9 @@ class ProjectProfile:
     billing_mode: str = "none"
     app_size: str = "tiny_demo"
     idea: str = ""
+    target_user: str = ""
+    problem: str = ""
+    core_workflow: str = ""
     phases: list[str] = field(default_factory=list)
 
 
@@ -58,6 +61,9 @@ def init_project_state(project_root: Path, profile: ProjectProfile) -> None:
                     "billing_mode": profile.billing_mode,
                     "app_size": profile.app_size,
                     "idea": profile.idea,
+                    "target_user": profile.target_user,
+                    "problem": profile.problem,
+                    "core_workflow": profile.core_workflow,
                     "phases": profile.phases,
                 },
                 f,
