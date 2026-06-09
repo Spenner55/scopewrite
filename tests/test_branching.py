@@ -12,14 +12,17 @@ import pytest
 from scopewrite.db.schema import connect, init_db, migrate_db
 from scopewrite.git_utils import (
     BranchResult,
+    _parse_branch_name_response,
     branch_exists,
     checkout_branch,
     create_branch,
     ensure_phase_branch,
+    generate_branch_name_ollama,
     generate_phase_branch_name,
     get_current_branch,
     get_phase_branch,
     get_phase_title,
+    is_valid_branch_name,
     set_phase_branch,
 )
 from scopewrite.planner import PlanPhase, PlanTask, save_plan
@@ -101,6 +104,173 @@ class TestGeneratePhaseBranchName:
 
     def test_underscores_become_hyphens(self):
         assert generate_phase_branch_name("p1", "user_management") == "feature/p1-user-management"
+
+
+# ---------------------------------------------------------------------------
+# Ollama-generated branch names
+# ---------------------------------------------------------------------------
+
+class TestBranchNameValidation:
+    def test_valid_names(self):
+        assert is_valid_branch_name("feature/p1-auth-foundation")
+        assert is_valid_branch_name("fix/p2-login-redirect")
+        assert is_valid_branch_name("docs/p3-api-reference")
+        assert is_valid_branch_name("chore/p1")
+
+    def test_rejects_bad_type(self):
+        assert not is_valid_branch_name("wip/p1-auth")
+        assert not is_valid_branch_name("p1-auth")
+
+    def test_rejects_bad_slug(self):
+        assert not is_valid_branch_name("fix/Login-Redirect")
+        assert not is_valid_branch_name("fix/login--redirect")
+        assert not is_valid_branch_name("fix/-login")
+        assert not is_valid_branch_name("fix/")
+
+    def test_rejects_too_long(self):
+        assert not is_valid_branch_name("feature/" + "a" * 60)
+
+
+class TestParseBranchNameResponse:
+    def test_clean_response(self):
+        assert _parse_branch_name_response("fix/login-redirect", "p1") == "fix/p1-login-redirect"
+
+    def test_keeps_phase_prefix_if_present(self):
+        assert _parse_branch_name_response("fix/p1-login", "p1") == "fix/p1-login"
+
+    def test_strips_backticks_and_quotes(self):
+        assert _parse_branch_name_response('`"docs/api-notes"`', "p2") == "docs/p2-api-notes"
+
+    def test_picks_name_out_of_chatty_response(self):
+        response = "Sure! Here is the branch name:\nchore/cleanup-configs\n"
+        assert _parse_branch_name_response(response, "p1") == "chore/p1-cleanup-configs"
+
+    def test_normalises_type_aliases(self):
+        assert _parse_branch_name_response("feat/auth", "p1") == "feature/p1-auth"
+        assert _parse_branch_name_response("bugfix/auth", "p1") == "fix/p1-auth"
+
+    def test_slugifies_messy_description(self):
+        assert _parse_branch_name_response("fix/Login Redirect!", "p1") == "fix/p1-login-redirect"
+
+    def test_truncates_long_names(self):
+        name = _parse_branch_name_response("feature/" + "word-" * 30 + "end", "p1")
+        assert len(name) <= 60
+        assert is_valid_branch_name(name)
+
+    def test_rejects_unknown_type(self):
+        with pytest.raises(RuntimeError, match="unknown branch type"):
+            _parse_branch_name_response("banana/auth", "p1")
+
+    def test_rejects_response_without_name(self):
+        with pytest.raises(RuntimeError, match="no branch name"):
+            _parse_branch_name_response("I cannot help with that.", "p1")
+
+
+class TestGenerateBranchNameOllama:
+    def test_uses_phase_context_in_prompt(self, tmp_path):
+        _setup_project(tmp_path)
+        with patch(
+            "scopewrite.git_utils._call_ollama", return_value="feature/auth-foundation"
+        ) as mock_ollama:
+            name = generate_branch_name_ollama(
+                tmp_path, "p1", "Auth Foundation", "http://localhost:11434", "llama3"
+            )
+        assert name == "feature/p1-auth-foundation"
+        prompt = mock_ollama.call_args[0][0]
+        assert "Auth Foundation" in prompt
+        assert "Set up auth" in prompt
+        assert "Add sessions" in prompt
+
+    def test_includes_approved_blueprint_excerpt(self, tmp_path):
+        _setup_project(tmp_path)
+        bp = tmp_path / STATE_DIR / "blueprints" / "overview.md"
+        bp.parent.mkdir(parents=True, exist_ok=True)
+        bp.write_text("# Overview\nThis project fixes the login flow.\n")
+        conn = connect(tmp_path)
+        conn.execute(
+            "INSERT INTO blueprints (name, path, approved) VALUES (?, ?, 1)",
+            ("overview.md", str(bp)),
+        )
+        conn.commit()
+        conn.close()
+
+        with patch(
+            "scopewrite.git_utils._call_ollama", return_value="fix/login-flow"
+        ) as mock_ollama:
+            name = generate_branch_name_ollama(
+                tmp_path, "p1", "Login Fixes", "http://localhost:11434", "llama3"
+            )
+        assert name == "fix/p1-login-flow"
+        assert "fixes the login flow" in mock_ollama.call_args[0][0]
+
+    def test_raises_when_ollama_unreachable(self, tmp_path):
+        _setup_project(tmp_path)
+        with patch(
+            "scopewrite.git_utils._call_ollama",
+            side_effect=RuntimeError("Cannot reach Ollama"),
+        ):
+            with pytest.raises(RuntimeError):
+                generate_branch_name_ollama(
+                    tmp_path, "p1", "Auth Foundation", "http://localhost:11434", "llama3"
+                )
+
+
+class TestEnsurePhaseBranchOllama:
+    def test_uses_ollama_name(self, tmp_path):
+        _init_repo(tmp_path)
+        _setup_project(tmp_path)
+        with patch("scopewrite.git_utils._call_ollama", return_value="fix/session-bugs"):
+            result = ensure_phase_branch(tmp_path, "p1", branch_generator="ollama")
+        assert result.success is True
+        assert result.branch_name == "fix/p1-session-bugs"
+        assert get_phase_branch(tmp_path, "p1") == "fix/p1-session-bugs"
+
+    def test_falls_back_when_ollama_unreachable(self, tmp_path):
+        _init_repo(tmp_path)
+        _setup_project(tmp_path)
+        with patch(
+            "scopewrite.git_utils._call_ollama",
+            side_effect=RuntimeError("Cannot reach Ollama"),
+        ):
+            result = ensure_phase_branch(tmp_path, "p1", branch_generator="ollama")
+        assert result.success is True
+        assert result.branch_name == "feature/p1-auth-foundation"
+
+    def test_falls_back_on_invalid_output(self, tmp_path):
+        _init_repo(tmp_path)
+        _setup_project(tmp_path)
+        with patch("scopewrite.git_utils._call_ollama", return_value="not a branch name"):
+            result = ensure_phase_branch(tmp_path, "p1", branch_generator="ollama")
+        assert result.success is True
+        assert result.branch_name == "feature/p1-auth-foundation"
+
+    def test_falls_back_when_ollama_name_collides(self, tmp_path):
+        _init_repo(tmp_path)
+        _setup_project(tmp_path)
+        _git(tmp_path, "branch", "fix/p1-session-bugs")
+        with patch("scopewrite.git_utils._call_ollama", return_value="fix/session-bugs"):
+            result = ensure_phase_branch(tmp_path, "p1", branch_generator="ollama")
+        assert result.success is True
+        assert result.branch_name == "feature/p1-auth-foundation"
+
+    def test_deterministic_generator_never_calls_ollama(self, tmp_path):
+        _init_repo(tmp_path)
+        _setup_project(tmp_path)
+        with patch("scopewrite.git_utils._call_ollama") as mock_ollama:
+            result = ensure_phase_branch(tmp_path, "p1")
+        assert result.branch_name == "feature/p1-auth-foundation"
+        mock_ollama.assert_not_called()
+
+    def test_recorded_branch_reused_without_ollama(self, tmp_path):
+        _init_repo(tmp_path)
+        _setup_project(tmp_path)
+        with patch("scopewrite.git_utils._call_ollama", return_value="fix/session-bugs"):
+            ensure_phase_branch(tmp_path, "p1", branch_generator="ollama")
+        with patch("scopewrite.git_utils._call_ollama") as mock_ollama:
+            result = ensure_phase_branch(tmp_path, "p1", branch_generator="ollama")
+        assert result.reused is True
+        assert result.branch_name == "fix/p1-session-bugs"
+        mock_ollama.assert_not_called()
 
 
 # ---------------------------------------------------------------------------
@@ -344,7 +514,13 @@ class TestRunTaskBranching:
         ):
             exit_code = run_task(tmp_path, "p1-t1")
         assert exit_code == 0
-        mock_ensure.assert_called_once_with(tmp_path, "p1")
+        mock_ensure.assert_called_once_with(
+            tmp_path,
+            "p1",
+            branch_generator="deterministic",
+            ollama_host="http://localhost:11434",
+            ollama_model="llama3",
+        )
         out = capsys.readouterr().out
         assert "Created phase branch: feature/p1-auth-foundation" in out
 

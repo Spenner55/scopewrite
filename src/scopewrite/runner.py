@@ -290,6 +290,9 @@ def run_task(
     approval_callback: Optional[Callable[[ApprovalRequest], bool]] = None,
     non_interactive: bool = False,
     allow_dirty: bool = False,
+    branch_generator: str = "deterministic",
+    ollama_host: str = "http://localhost:11434",
+    ollama_model: str = "llama3",
 ) -> int:
     """Execute a task using the specified agent adapter. Returns exit code."""
     if permission_mode not in VALID_PERMISSION_MODES:
@@ -339,7 +342,13 @@ def run_task(
             "Install Claude Code CLI: npm i -g @anthropic-ai/claude-code"
         )
 
-    branch = ensure_phase_branch(project_root, phase_id)
+    branch = ensure_phase_branch(
+        project_root,
+        phase_id,
+        branch_generator=branch_generator,
+        ollama_host=ollama_host,
+        ollama_model=ollama_model,
+    )
     if not branch.success:
         raise RuntimeError(
             f"Could not prepare a branch for phase '{phase_id}'.\n"

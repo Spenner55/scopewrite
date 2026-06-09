@@ -9,6 +9,7 @@ by default. Override per-project in .scopewrite/config.yml or globally in
     plan_generator: ollama
     run_adapter: claude-code
     commit_generator: ollama
+    branch_generator: ollama
 """
 
 # Blueprint generation: light doc/planning work → local Ollama
@@ -25,3 +26,6 @@ RUN_CLAUDE_MODEL: str = "claude-sonnet-4-6"
 
 # Commit message generation: light text work → local Ollama
 COMMIT_GENERATOR: str = "ollama"
+
+# Branch name generation: classify phase intent (feature/fix/chore/...) → local Ollama
+BRANCH_GENERATOR: str = "ollama"

@@ -12,6 +12,7 @@ from pydantic import BaseModel, Field, field_validator
 from scopewrite.defaults import (
     BLUEPRINT_GENERATOR,
     BLUEPRINT_ANTHROPIC_MODEL,
+    BRANCH_GENERATOR,
     COMMIT_GENERATOR,
     PLAN_GENERATOR,
     PLAN_ANTHROPIC_MODEL,
@@ -29,6 +30,7 @@ class AgentConfig(BaseModel):
     plan_generator: str = PLAN_GENERATOR
     run_adapter: str = RUN_ADAPTER
     commit_generator: str = COMMIT_GENERATOR
+    branch_generator: str = BRANCH_GENERATOR
 
     # Anthropic model used when --claude is passed to blueprint/plan generate.
     blueprint_anthropic_model: str = BLUEPRINT_ANTHROPIC_MODEL

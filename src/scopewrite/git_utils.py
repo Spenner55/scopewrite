@@ -120,6 +120,31 @@ def get_working_tree_changes(project_root: Path) -> list[str]:
 # boundary so the generated name stays usable as a git ref.
 _MAX_BRANCH_NAME_LENGTH = 60
 
+# Allowed branch type prefixes (conventional-commit style).
+BRANCH_TYPES = ("feature", "fix", "chore", "docs", "refactor", "test")
+
+# Canonical branch name shape: <type>/<lowercase-hyphenated-slug>
+_BRANCH_NAME_RE = re.compile(
+    rf"^({'|'.join(BRANCH_TYPES)})/[a-z0-9]+(?:-[a-z0-9]+)*$"
+)
+
+# Cap on approved-blueprint text fed to Ollama as classification context.
+_BLUEPRINT_CONTEXT_MAX_CHARS = 2000
+
+# Aliases the model may emit instead of the canonical type names.
+_BRANCH_TYPE_ALIASES = {
+    "feat": "feature",
+    "bugfix": "fix",
+    "hotfix": "fix",
+    "doc": "docs",
+    "tests": "test",
+}
+
+
+def is_valid_branch_name(name: str) -> bool:
+    """Check a branch name against the canonical <type>/<slug> format and length cap."""
+    return bool(_BRANCH_NAME_RE.match(name)) and len(name) <= _MAX_BRANCH_NAME_LENGTH
+
 
 def _slugify(text: str) -> str:
     """Lowercase, hyphenate whitespace/underscores, and drop special characters."""
@@ -142,6 +167,92 @@ def generate_phase_branch_name(
     if len(name) > max_length:
         name = name[:max_length].rstrip("-")
     return name
+
+
+def _parse_branch_name_response(response: str, phase_id: str) -> str:
+    """Normalise an Ollama response into a canonical branch name.
+
+    Accepts output like 'fix/login-redirect', '`feat/auth`', or a sentence
+    containing the name; anchors the slug to the phase id and validates.
+    Raises RuntimeError when no valid name can be recovered.
+    """
+    candidate = ""
+    for line in response.splitlines():
+        line = line.strip().strip("`\"' .").lstrip("-* ")
+        if "/" in line:
+            candidate = line
+            break
+    if not candidate:
+        raise RuntimeError(f"Ollama returned no branch name: {response!r}")
+
+    branch_type, _, rest = candidate.partition("/")
+    branch_type = branch_type.strip().lower()
+    branch_type = _BRANCH_TYPE_ALIASES.get(branch_type, branch_type)
+    if branch_type not in BRANCH_TYPES:
+        raise RuntimeError(f"Ollama returned unknown branch type: {candidate!r}")
+
+    phase_slug = _slugify(phase_id)
+    slug = _slugify(rest)
+    # Keep the phase id in the name so the branch stays traceable to its phase.
+    if phase_slug and not slug.startswith(phase_slug):
+        slug = f"{phase_slug}-{slug}" if slug else phase_slug
+    name = f"{branch_type}/{slug}"
+    if len(name) > _MAX_BRANCH_NAME_LENGTH:
+        name = name[:_MAX_BRANCH_NAME_LENGTH].rstrip("-")
+
+    if not is_valid_branch_name(name):
+        raise RuntimeError(f"Ollama returned an invalid branch name: {candidate!r}")
+    return name
+
+
+def generate_branch_name_ollama(
+    project_root: Path,
+    phase_id: str,
+    phase_title: str,
+    host: str,
+    model: str,
+) -> str:
+    """Ask Ollama to classify the phase's purpose and name its branch.
+
+    The phase title and its task titles are the classification context. The
+    result is always validated; raises RuntimeError on an unreachable Ollama
+    or an unusable response so callers can fall back to the deterministic name.
+    """
+    conn = connect(project_root)
+    rows = conn.execute(
+        "SELECT title FROM tasks WHERE phase_id = ? ORDER BY id", (phase_id,)
+    ).fetchall()
+    bp_rows = conn.execute(
+        "SELECT path FROM blueprints WHERE approved = 1 ORDER BY name"
+    ).fetchall()
+    conn.close()
+    task_lines = "\n".join(f"- {r['title']}" for r in rows) or "- (no tasks listed)"
+
+    blueprint_excerpt = ""
+    for r in bp_rows:
+        bp_path = Path(r["path"])
+        if not bp_path.is_absolute():
+            bp_path = project_root / bp_path
+        if bp_path.exists():
+            blueprint_excerpt += bp_path.read_text(errors="replace") + "\n"
+    blueprint_excerpt = blueprint_excerpt[:_BLUEPRINT_CONTEXT_MAX_CHARS].strip()
+
+    prompt = (
+        "Name a git branch for the work phase described below.\n\n"
+        "Rules:\n"
+        f"- Format: type/short-description\n"
+        f"- type must be one of: {', '.join(BRANCH_TYPES)} — pick the one that "
+        "best matches the purpose of the work (new functionality = feature, "
+        "bug repair = fix, docs-only = docs, maintenance = chore, etc.)\n"
+        "- short-description is 2-4 lowercase words joined by hyphens\n"
+        "- Output ONLY the branch name, nothing else\n\n"
+        f"Phase title: {phase_title}\n"
+        f"Tasks in this phase:\n{task_lines}"
+    )
+    if blueprint_excerpt:
+        prompt += f"\n\nProject blueprint (excerpt):\n{blueprint_excerpt}"
+    response = _call_ollama(prompt, host, model)
+    return _parse_branch_name_response(response, phase_id)
 
 
 @dataclass
@@ -258,11 +369,20 @@ def get_phase_title(project_root: Path, phase_id: str) -> Optional[str]:
     return row["title"] if row else None
 
 
-def ensure_phase_branch(project_root: Path, phase_id: str) -> BranchResult:
+def ensure_phase_branch(
+    project_root: Path,
+    phase_id: str,
+    branch_generator: str = "deterministic",
+    ollama_host: str = "http://localhost:11434",
+    ollama_model: str = "llama3",
+) -> BranchResult:
     """Make sure the phase's branch exists and is checked out.
 
     First task in a phase: generate the name, create the branch, persist it.
-    Subsequent tasks: reuse the persisted branch (checking it out if needed).
+    With branch_generator='ollama' the name comes from the model (classified
+    by phase purpose, format-checked); any Ollama failure or name collision
+    falls back to the deterministic name. Subsequent tasks reuse the
+    persisted branch (checking it out if needed).
     """
     recorded = get_phase_branch(project_root, phase_id)
     if recorded:
@@ -277,7 +397,18 @@ def ensure_phase_branch(project_root: Path, phase_id: str) -> BranchResult:
         return create_branch(project_root, recorded)
 
     title = get_phase_title(project_root, phase_id) or phase_id
-    branch_name = generate_phase_branch_name(phase_id, title)
+    branch_name = ""
+    if branch_generator == "ollama":
+        try:
+            branch_name = generate_branch_name_ollama(
+                project_root, phase_id, title, ollama_host, ollama_model
+            )
+        except RuntimeError:
+            branch_name = ""
+        if branch_name and branch_exists(project_root, branch_name):
+            branch_name = ""
+    if not branch_name:
+        branch_name = generate_phase_branch_name(phase_id, title)
     result = create_branch(project_root, branch_name)
     if result.success:
         set_phase_branch(project_root, phase_id, branch_name)
