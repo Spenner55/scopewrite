@@ -21,7 +21,7 @@ from scopewrite.commands.scaffold import cmd_scaffold
 from scopewrite.commands.status import cmd_status
 from scopewrite.commands.templates import cmd_templates_list, cmd_templates_show
 from scopewrite.commands.validate import cmd_validate_list, cmd_validate_run
-from scopewrite.config import ensure_global_config
+from scopewrite.config import ensure_global_config, load_config
 from scopewrite.defaults import RUN_ADAPTER
 
 app = typer.Typer(
@@ -218,17 +218,31 @@ def prompts_show(
 def run_task_cmd(
     task_id: str = typer.Argument(..., help="Task ID to run (e.g. p1-t1)"),
     adapter: str = typer.Option(RUN_ADAPTER, "--adapter", "-a", help="Agent adapter to use"),
+    permission_mode: str = typer.Option(
+        None,
+        "--permission-mode",
+        help="Claude permission mode: acceptEdits | auto | bypassPermissions",
+    ),
 ) -> None:
     """Execute a specific task using an agent adapter."""
-    cmd_run_task(task_id, adapter)
+    if permission_mode is None:
+        permission_mode = load_config().agent.claude_permission_mode
+    cmd_run_task(task_id, adapter, permission_mode)
 
 
 @run_app.command("next")
 def run_next_cmd(
     adapter: str = typer.Option(RUN_ADAPTER, "--adapter", "-a", help="Agent adapter to use"),
+    permission_mode: str = typer.Option(
+        None,
+        "--permission-mode",
+        help="Claude permission mode: acceptEdits | auto | bypassPermissions",
+    ),
 ) -> None:
     """Execute the next pending task."""
-    cmd_run_next(adapter)
+    if permission_mode is None:
+        permission_mode = load_config().agent.claude_permission_mode
+    cmd_run_next(adapter, permission_mode)
 
 
 @run_app.command("list")

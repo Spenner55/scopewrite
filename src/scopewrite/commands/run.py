@@ -30,17 +30,38 @@ def _require_approved_plan(project_root: Path) -> None:
         raise typer.Exit(1)
 
 
-def cmd_run_task(task_id: str, adapter: str) -> None:
+_HEADLESS_SAFE_MODES = {"acceptEdits", "auto", "bypassPermissions"}
+
+
+def _ensure_safe_permission_mode(permission_mode: str) -> str:
+    """Warn and optionally upgrade an unsafe permission mode before a headless run."""
+    if permission_mode in _HEADLESS_SAFE_MODES:
+        return permission_mode
+    console.print(
+        f"  [yellow]Warning:[/yellow] Permission mode [bold]{permission_mode!r}[/bold] requires "
+        "interactive approval — Claude may hang during a headless run."
+    )
+    enable = typer.confirm("  Enable 'acceptEdits' for this run?", default=True)
+    if enable:
+        return "acceptEdits"
+    console.print("  [dim]Proceeding with original mode. The run may stall.[/dim]")
+    return permission_mode
+
+
+def cmd_run_task(task_id: str, adapter: str, permission_mode: str = "acceptEdits") -> None:
     """Execute a specific task using an agent adapter."""
     project_root = _require_project()
     _require_approved_plan(project_root)
 
+    permission_mode = _ensure_safe_permission_mode(permission_mode)
+
     c.rule(f"Running Task: {task_id}")
     console.print(f"  [dim]Agent:[/dim] {adapter}")
+    console.print(f"  [dim]Permission mode:[/dim] {permission_mode}")
     console.print()
 
     try:
-        exit_code = run_task(project_root, task_id, adapter_name=adapter)
+        exit_code = run_task(project_root, task_id, adapter_name=adapter, permission_mode=permission_mode)
     except RuntimeError as exc:
         c.error(str(exc))
         raise typer.Exit(1) from exc
@@ -54,7 +75,7 @@ def cmd_run_task(task_id: str, adapter: str) -> None:
         raise typer.Exit(exit_code)
 
 
-def cmd_run_next(adapter: str) -> None:
+def cmd_run_next(adapter: str, permission_mode: str = "acceptEdits") -> None:
     """Execute the next pending task."""
     project_root = _require_project()
     _require_approved_plan(project_root)
@@ -66,7 +87,7 @@ def cmd_run_next(adapter: str) -> None:
 
     console.print(f"[dim]Next task:[/dim] [bold]{task_id}[/bold]")
     console.print()
-    cmd_run_task(task_id, adapter)
+    cmd_run_task(task_id, adapter, permission_mode)
 
 
 def cmd_run_list() -> None:

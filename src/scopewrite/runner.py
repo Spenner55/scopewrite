@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import subprocess
 import sys
 from datetime import datetime, timezone
@@ -18,7 +19,7 @@ class AgentAdapter(Protocol):
     name: str
 
     def check_available(self) -> bool: ...
-    def build_command(self, prompt: str, cwd: Path) -> list[str]: ...
+    def build_command(self, prompt: str, cwd: Path, permission_mode: str = "acceptEdits") -> list[str]: ...
 
 
 class ClaudeCodeAdapter:
@@ -35,8 +36,21 @@ class ClaudeCodeAdapter:
         except (FileNotFoundError, subprocess.TimeoutExpired):
             return False
 
-    def build_command(self, prompt: str, cwd: Path) -> list[str]:
-        return ["claude", "-p", prompt]
+    def build_command(self, prompt: str, cwd: Path, permission_mode: str = "acceptEdits") -> list[str]:
+        return ["claude", "-p", "--output-format", "stream-json", "--permission-mode", permission_mode, prompt]
+
+
+def _summarize_tool_input(input_dict: dict) -> str:
+    if not input_dict:
+        return ""
+    parts = []
+    for k, v in list(input_dict.items())[:2]:
+        v_str = str(v)
+        if len(v_str) > 60:
+            v_str = v_str[:57] + "..."
+        parts.append(f"{k}={v_str!r}")
+    suffix = ", …" if len(input_dict) > 2 else ""
+    return ", ".join(parts) + suffix
 
 
 ADAPTERS: dict[str, AgentAdapter] = {
@@ -101,6 +115,7 @@ def run_task(
     project_root: Path,
     task_id: str,
     adapter_name: str = "claude-code",
+    permission_mode: str = "acceptEdits",
 ) -> int:
     """Execute a task using the specified agent adapter. Returns exit code."""
     entries = list_generated_prompts(project_root)
@@ -130,7 +145,7 @@ def run_task(
     run_id = _record_run_start(project_root, task_id, adapter.name, str(transcript_path))
     _update_task_status(project_root, task_id, "in_progress")
 
-    cmd = adapter.build_command(prompt, project_root)
+    cmd = adapter.build_command(prompt, project_root, permission_mode)
     transcript_lines: list[str] = []
 
     try:
@@ -142,10 +157,36 @@ def run_task(
             text=True,
         )
         assert proc.stdout is not None
-        for line in proc.stdout:
-            sys.stdout.write(line)
-            sys.stdout.flush()
-            transcript_lines.append(line)
+        for raw in proc.stdout:
+            raw = raw.strip()
+            if not raw:
+                continue
+            try:
+                event = json.loads(raw)
+            except json.JSONDecodeError:
+                sys.stdout.write(raw + "\n")
+                sys.stdout.flush()
+                transcript_lines.append(raw + "\n")
+                continue
+
+            event_type = event.get("type", "")
+
+            if event_type == "assistant":
+                for item in event.get("message", {}).get("content", []):
+                    if item.get("type") == "text":
+                        text = item["text"]
+                        sys.stdout.write(text)
+                        sys.stdout.flush()
+                        transcript_lines.append(text)
+                    elif item.get("type") == "tool_use":
+                        name = item.get("name", "unknown")
+                        summary = _summarize_tool_input(item.get("input", {}))
+                        line = f"\033[36m[tool]\033[0m {name}({summary})\n"
+                        sys.stdout.write(line)
+                        sys.stdout.flush()
+                        transcript_lines.append(f"[tool] {name}({summary})\n")
+            # tool_result and result events are suppressed from display
+
         proc.wait()
         exit_code = proc.returncode
     except Exception as exc:

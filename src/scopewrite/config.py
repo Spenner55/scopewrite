@@ -35,6 +35,9 @@ class AgentConfig(BaseModel):
     plan_anthropic_model: str = PLAN_ANTHROPIC_MODEL
     run_claude_model: str = RUN_CLAUDE_MODEL
 
+    # Permission mode for Claude Code (acceptEdits | auto | bypassPermissions)
+    claude_permission_mode: str = "acceptEdits"
+
     # Tool configuration
     claude_code_cmd: str = "claude"
     codex_cmd: str = "codex"

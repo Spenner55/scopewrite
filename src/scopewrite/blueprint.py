@@ -6,6 +6,7 @@ import json
 import os
 import subprocess
 import tempfile
+import time
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
@@ -197,6 +198,10 @@ def _build_system_prompt(intake: IntakeData) -> str:
 
 def _stream_claude_code(system_prompt: str, user_prompt: str, cmd: str) -> Iterator[str]:
     """Stream output from the Claude Code CLI (subscription-based, no API tokens)."""
+    from rich.live import Live
+    from rich.spinner import Spinner
+    from rich.text import Text
+
     full_prompt = f"{system_prompt}\n\n{user_prompt}"
     try:
         proc = subprocess.Popen(
@@ -212,8 +217,16 @@ def _stream_claude_code(system_prompt: str, user_prompt: str, cmd: str) -> Itera
             "Install it: npm install -g @anthropic-ai/claude-code"
         )
     assert proc.stdout is not None
-    for line in proc.stdout:
-        yield line
+    start = time.time()
+    spinner = Spinner("dots", style="cyan")
+
+    with Live(spinner, refresh_per_second=10, transient=True) as live:
+        for line in proc.stdout:
+            elapsed = time.time() - start
+            spinner.text = Text(f" Generating… {elapsed:.1f}s", style="cyan")
+            live.update(spinner)
+            yield line
+
     proc.wait()
     if proc.returncode != 0:
         assert proc.stderr is not None
@@ -267,6 +280,11 @@ def _stream_codex(system_prompt: str, user_prompt: str, cmd: str) -> Iterator[st
 
 def _stream_ollama(system_prompt: str, user_prompt: str, host: str, model: str) -> Iterator[str]:
     """Stream tokens from a local Ollama instance."""
+    from rich.live import Live
+    from rich.spinner import Spinner
+    from rich.text import Text
+    from rich.console import Console
+
     url = f"{host.rstrip('/')}/api/generate"
     payload = json.dumps({
         "model": model,
@@ -280,17 +298,37 @@ def _stream_ollama(system_prompt: str, user_prompt: str, host: str, model: str) 
     req = urllib.request.Request(
         url, data=payload, headers={"Content-Type": "application/json"}
     )
+    console = Console(stderr=True)
+    spinner = Spinner("dots")
+    token_count = 0
+    start_time = time.monotonic()
+
+    def _status() -> Text:
+        elapsed = time.monotonic() - start_time
+        t = Text()
+        t.append_text(spinner.render(time.monotonic()))
+        t.append(f"  Ollama generating…  {token_count} tokens  {elapsed:.1f}s", style="dim")
+        return t
+
     try:
         with urllib.request.urlopen(req, timeout=600) as resp:
-            for raw_line in resp:
-                if not raw_line.strip():
-                    continue
-                chunk = json.loads(raw_line.decode())
-                token = chunk.get("response", "")
-                if token:
-                    yield token
-                if chunk.get("done"):
-                    break
+            with Live(_status(), console=console, refresh_per_second=10, transient=True) as live:
+                for raw_line in resp:
+                    if not raw_line.strip():
+                        continue
+                    chunk = json.loads(raw_line.decode())
+                    token = chunk.get("response", "")
+                    if token:
+                        token_count += 1
+                        live.update(_status())
+                        yield token
+                    if chunk.get("done"):
+                        eval_count = chunk.get("eval_count", 0)
+                        eval_duration_ns = chunk.get("eval_duration", 0)
+                        if eval_count and eval_duration_ns:
+                            tps = eval_count / (eval_duration_ns / 1e9)
+                            console.print(f"  {eval_count} tokens  {tps:.1f} tok/s", style="dim")
+                        break
     except urllib.error.URLError as exc:
         raise RuntimeError(
             f"Cannot reach Ollama at {host}.\n"
