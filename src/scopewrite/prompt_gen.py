@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Optional
+from typing import TYPE_CHECKING, Optional
 
 from scopewrite.blueprint import load_intake
 from scopewrite.planner import PlanPhase, PlanTask, load_approved_blueprints, load_plan
 from scopewrite.state import STATE_DIR, load_profile
+
+if TYPE_CHECKING:
+    from scopewrite.tasks import TaskFile
 
 PROMPTS_DIR = "prompts"
 
@@ -23,7 +26,7 @@ def _format_blueprints(blueprints: dict[str, str]) -> str:
     return "\n\n---\n\n".join(parts)
 
 
-def _format_plan_overview(phases: list[PlanPhase], current_phase_id: str, current_task_id: str) -> str:
+def _format_plan_overview(phases: list[PlanPhase], current_task_id: str) -> str:
     lines: list[str] = []
     for phase in phases:
         lines.append(f"**{phase.id}: {phase.title}**")
@@ -35,6 +38,116 @@ def _format_plan_overview(phases: list[PlanPhase], current_phase_id: str, curren
     return "\n".join(lines)
 
 
+def _get_project_context(project_root: Path) -> tuple[str, str, str]:
+    """Return (name, stack, auth_mode) from intake/profile."""
+    intake = load_intake(project_root)
+    profile = load_profile(project_root)
+    name = (intake.name if intake else None) or (profile.name if profile else project_root.name)
+    stack = (intake.stack_preset if intake else None) or (profile.stack if profile else "unknown")
+    auth_mode = intake.auth_mode if intake else "none"
+    return name, stack, auth_mode
+
+
+def build_task_prompt_from_task_file(
+    project_root: Path,
+    task_file: "TaskFile",
+    phases: list[PlanPhase],
+    blueprints: dict[str, str],
+) -> str:
+    """Build a rich prompt from a first-class TaskFile, including scoped constraints."""
+    name, stack, auth_mode = _get_project_context(project_root)
+
+    phase_title = next(
+        (p.title for p in phases if p.id == task_file.phase_id),
+        task_file.phase_id,
+    )
+    plan_overview = _format_plan_overview(phases, task_file.id)
+    blueprint_section = _format_blueprints(blueprints) if blueprints else "_No blueprints available._"
+
+    goal = task_file.goal or task_file.title
+
+    lines = [
+        f"# Task: {task_file.title}",
+        "",
+        f"**Project:** {name}",
+        f"**Stack:** {stack}",
+        f"**Auth mode:** {auth_mode}",
+        f"**Phase:** {task_file.phase_id} — {phase_title}",
+        f"**Task ID:** {task_file.id}",
+        f"**Risk Level:** {task_file.risk_level}",
+        f"**Suggested Agent:** {task_file.suggested_agent}",
+        "",
+        "## Goal",
+        "",
+        goal,
+        "",
+        "## Implementation Plan Overview",
+        "",
+        plan_overview,
+    ]
+
+    if task_file.allowed_files:
+        lines += [
+            "",
+            "## Allowed Files",
+            "",
+            "Only modify files in this list (or create new files within these paths):",
+            "",
+        ]
+        for f in task_file.allowed_files:
+            lines.append(f"- `{f}`")
+
+    if task_file.forbidden_files:
+        lines += [
+            "",
+            "## Forbidden Files",
+            "",
+            "Do NOT modify these files under any circumstances:",
+            "",
+        ]
+        for f in task_file.forbidden_files:
+            lines.append(f"- `{f}`")
+
+    if task_file.non_goals:
+        lines += ["", "## Non-Goals", "", "Do NOT implement any of the following:", ""]
+        for ng in task_file.non_goals:
+            lines.append(f"- {ng}")
+
+    if task_file.validation_commands:
+        lines += [
+            "",
+            "## Validation Commands",
+            "",
+            "Run these commands after completing the task to verify correctness:",
+            "",
+        ]
+        for cmd in task_file.validation_commands:
+            lines.append(f"- `{cmd}`")
+
+    if task_file.audit_checklist:
+        lines += ["", "## Audit Checklist", "", "Before finishing, confirm each item:", ""]
+        for item in task_file.audit_checklist:
+            lines.append(f"- [ ] {item}")
+
+    lines += [
+        "",
+        "## Implementation Guidelines",
+        "",
+        f"- Use the project's tech stack: **{stack}**",
+        "- Follow the conventions established in the blueprints below",
+        "- If the task involves database changes, update the schema and run migrations",
+        "- Write or update tests if the task involves new logic",
+        "- Focus only on this task — do not implement work from other tasks or phases",
+        "- Keep changes minimal and targeted to what this task describes",
+        f"- Suggested commit message: `{task_file.id}: {task_file.title}`",
+        "",
+        "## Project Blueprints",
+        "",
+        blueprint_section,
+    ]
+    return "\n".join(lines)
+
+
 def build_task_prompt(
     project_root: Path,
     phase: PlanPhase,
@@ -42,14 +155,10 @@ def build_task_prompt(
     phases: list[PlanPhase],
     blueprints: dict[str, str],
 ) -> str:
-    intake = load_intake(project_root)
-    profile = load_profile(project_root)
+    """Build a basic prompt from a PlanTask (fallback when no TaskFile exists)."""
+    name, stack, auth_mode = _get_project_context(project_root)
 
-    name = (intake.name if intake else None) or (profile.name if profile else project_root.name)
-    stack = (intake.stack_preset if intake else None) or (profile.stack if profile else "unknown")
-    auth_mode = intake.auth_mode if intake else "none"
-
-    plan_overview = _format_plan_overview(phases, phase.id, task.id)
+    plan_overview = _format_plan_overview(phases, task.id)
     blueprint_section = _format_blueprints(blueprints) if blueprints else "_No blueprints available._"
 
     lines = [
@@ -102,8 +211,38 @@ def load_task_prompt(project_root: Path, phase_id: str, task_id: str) -> Optiona
     return prompt_file.read_text(encoding="utf-8")
 
 
+def generate_prompt_for_task_id(project_root: Path, task_id: str) -> Path:
+    """Generate and save the prompt for a single task by ID. Returns the written path."""
+    from scopewrite.tasks import load_task
+
+    phases = load_plan(project_root)
+    if not phases:
+        raise RuntimeError("No plan found. Run 'sw plan generate' first.")
+
+    blueprints = load_approved_blueprints(project_root)
+    task_file = load_task(project_root, task_id)
+
+    if task_file is not None:
+        content = build_task_prompt_from_task_file(project_root, task_file, phases, blueprints)
+        return save_task_prompt(project_root, task_file.phase_id, task_id, content)
+
+    for phase in phases:
+        for plan_task in phase.tasks:
+            if plan_task.id == task_id:
+                content = build_task_prompt(project_root, phase, plan_task, phases, blueprints)
+                return save_task_prompt(project_root, phase.id, task_id, content)
+
+    raise ValueError(f"Task '{task_id}' not found in plan.")
+
+
 def generate_all_prompts(project_root: Path) -> list[Path]:
-    """Generate prompt files for every task in the approved plan. Returns list of written paths."""
+    """Generate prompt files for every task in the approved plan.
+
+    Uses first-class TaskFile data when available; falls back to PlanTask title otherwise.
+    Returns list of written paths.
+    """
+    from scopewrite.tasks import load_task
+
     phases = load_plan(project_root)
     if not phases:
         raise RuntimeError("No plan found. Run 'sw plan generate' first.")
@@ -112,9 +251,14 @@ def generate_all_prompts(project_root: Path) -> list[Path]:
 
     written: list[Path] = []
     for phase in phases:
-        for task in phase.tasks:
-            content = build_task_prompt(project_root, phase, task, phases, blueprints)
-            path = save_task_prompt(project_root, phase.id, task.id, content)
+        for plan_task in phase.tasks:
+            task_file = load_task(project_root, plan_task.id)
+            if task_file is not None:
+                content = build_task_prompt_from_task_file(project_root, task_file, phases, blueprints)
+                path = save_task_prompt(project_root, task_file.phase_id, plan_task.id, content)
+            else:
+                content = build_task_prompt(project_root, phase, plan_task, phases, blueprints)
+                path = save_task_prompt(project_root, phase.id, plan_task.id, content)
             written.append(path)
     return written
 

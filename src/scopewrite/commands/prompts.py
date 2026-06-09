@@ -1,4 +1,4 @@
-"""sw prompts — generate and inspect per-task prompt files."""
+"""sw prompts / sw prompt — generate and inspect per-task prompt files."""
 
 from __future__ import annotations
 
@@ -10,14 +10,15 @@ from scopewrite.console import console
 from scopewrite.planner import is_plan_approved
 from scopewrite.prompt_gen import (
     generate_all_prompts,
+    generate_prompt_for_task_id,
     list_generated_prompts,
     load_task_prompt,
     prompts_dir,
 )
 
 
-def cmd_prompts_generate() -> None:
-    """Generate per-task prompt files from the approved plan."""
+def cmd_prompts_generate(task_id: str | None = None) -> None:
+    """Generate per-task prompt files from task YAML (or plan fallback)."""
     project_root = require_project_root()
 
     if not is_plan_approved(project_root):
@@ -30,8 +31,11 @@ def cmd_prompts_generate() -> None:
     c.rule("Generating Task Prompts")
 
     try:
-        written = generate_all_prompts(project_root)
-    except RuntimeError as exc:
+        if task_id:
+            written = [generate_prompt_for_task_id(project_root, task_id)]
+        else:
+            written = generate_all_prompts(project_root)
+    except (RuntimeError, ValueError) as exc:
         c.error(str(exc))
         raise typer.Exit(1) from exc
 
@@ -41,8 +45,8 @@ def cmd_prompts_generate() -> None:
         console.print(f"  [dim green]✓[/dim green]  {rel}")
 
     console.print()
-    c.success(f"{len(written)} prompt files written to {out_dir}/")
-    c.muted("Next: sw prompts list  or  sw prompts show <task-id>")
+    c.success(f"{len(written)} prompt file(s) written to {out_dir}/")
+    c.muted("Next: sw prompt list  or  sw prompt show <task-id>")
 
 
 def cmd_prompts_list() -> None:

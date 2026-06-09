@@ -57,6 +57,12 @@ prompts_app = typer.Typer(
 )
 app.add_typer(prompts_app, name="prompts")
 
+prompt_app = typer.Typer(
+    help="Generate and inspect per-task prompt files.",
+    no_args_is_help=True,
+)
+app.add_typer(prompt_app, name="prompt")
+
 run_app = typer.Typer(
     help="Execute tasks using agent adapters (Claude Code, etc.).",
     no_args_is_help=True,
@@ -239,9 +245,11 @@ def task_approve(
 
 
 @prompts_app.command("generate")
-def prompts_generate() -> None:
-    """Generate per-task prompt files from the approved plan."""
-    cmd_prompts_generate()
+def prompts_generate(
+    task_id: str = typer.Argument(None, help="Task ID to generate (omit for all)"),
+) -> None:
+    """Generate per-task prompt files from task YAML (or plan fallback)."""
+    cmd_prompts_generate(task_id)
 
 
 @prompts_app.command("list")
@@ -252,6 +260,28 @@ def prompts_list() -> None:
 
 @prompts_app.command("show")
 def prompts_show(
+    task_id: str = typer.Argument(..., help="Task ID to display (e.g. p1-t2)"),
+) -> None:
+    """Print the prompt for a specific task."""
+    cmd_prompts_show(task_id)
+
+
+@prompt_app.command("generate")
+def prompt_generate(
+    task_id: str = typer.Argument(None, help="Task ID to generate (omit for all)"),
+) -> None:
+    """Generate per-task prompt files from task YAML (or plan fallback)."""
+    cmd_prompts_generate(task_id)
+
+
+@prompt_app.command("list")
+def prompt_list() -> None:
+    """List all generated task prompt files."""
+    cmd_prompts_list()
+
+
+@prompt_app.command("show")
+def prompt_show(
     task_id: str = typer.Argument(..., help="Task ID to display (e.g. p1-t2)"),
 ) -> None:
     """Print the prompt for a specific task."""
