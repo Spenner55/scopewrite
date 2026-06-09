@@ -7,7 +7,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Iterator
 
-_CURRENT_VERSION = 3
+_CURRENT_VERSION = 4
 
 # Fresh-DB schema: all tables with CHECK constraints + schema_version tracking.
 # tasks.phase_id stores the stable phase slug (phases.phase_id), not the phases row id.
@@ -70,13 +70,14 @@ CREATE TABLE IF NOT EXISTS blueprints (
 );
 
 CREATE TABLE IF NOT EXISTS validations (
-    id         INTEGER PRIMARY KEY,
-    task_id    TEXT NOT NULL,
-    command    TEXT NOT NULL,
-    status     TEXT NOT NULL CHECK (status IN ('passed', 'failed')),
-    exit_code  INTEGER,
-    output     TEXT,
-    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    id            INTEGER PRIMARY KEY,
+    task_id       TEXT NOT NULL,
+    command       TEXT NOT NULL,
+    status        TEXT NOT NULL CHECK (status IN ('passed', 'failed')),
+    exit_code     INTEGER,
+    output        TEXT,
+    artifact_path TEXT,
+    created_at    TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
 CREATE TABLE IF NOT EXISTS commits (
@@ -219,6 +220,17 @@ def migrate_db(project_root: Path) -> None:
         if version < 3:
             conn.execute("ALTER TABLE phases ADD COLUMN branch_name TEXT")
             conn.execute("UPDATE schema_version SET version = 3")
+            conn.commit()
+            version = 3
+
+        if version < 4:
+            # Only alter if the table already exists; fresh DBs get the column from _SCHEMA.
+            table_exists = conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name='validations'"
+            ).fetchone()
+            if table_exists:
+                conn.execute("ALTER TABLE validations ADD COLUMN artifact_path TEXT")
+            conn.execute("UPDATE schema_version SET version = 4")
             conn.commit()
     finally:
         conn.close()

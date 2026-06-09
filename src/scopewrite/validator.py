@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import json
 import shlex
 import subprocess
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
 
@@ -82,6 +84,38 @@ def validate_task(
     return proc.returncode
 
 
+def _write_artifact(
+    project_root: Path,
+    task_id: str,
+    command: str,
+    exit_code: int,
+    output: str,
+    status: str,
+    created_at: str,
+) -> Path:
+    """Write a JSON validation artifact and return the path."""
+    artifacts_dir = project_root / ".scopewrite" / "validations" / task_id
+    artifacts_dir.mkdir(parents=True, exist_ok=True)
+    # Timestamp slug safe for filenames (colons replaced)
+    ts_slug = created_at.replace(":", "-").replace(" ", "T")
+    artifact_path = artifacts_dir / f"{ts_slug}.json"
+    artifact_path.write_text(
+        json.dumps(
+            {
+                "task_id": task_id,
+                "command": command,
+                "status": status,
+                "exit_code": exit_code,
+                "output": output,
+                "created_at": created_at,
+            },
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
+    return artifact_path
+
+
 def _truncate(text: str, max_bytes: int) -> str:
     encoded = text.encode("utf-8", errors="replace")
     if len(encoded) <= max_bytes:
@@ -98,10 +132,16 @@ def _record_validation(
     output: str,
 ) -> None:
     status = "passed" if exit_code == 0 else "failed"
+    created_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
+    artifact_path = _write_artifact(
+        project_root, task_id, command, exit_code, output, status, created_at
+    )
+    relative_path = str(artifact_path.relative_to(project_root))
     conn = connect(project_root)
     conn.execute(
-        "INSERT INTO validations (task_id, command, status, exit_code, output) VALUES (?, ?, ?, ?, ?)",
-        (task_id, command, status, exit_code, output),
+        "INSERT INTO validations (task_id, command, status, exit_code, output, artifact_path)"
+        " VALUES (?, ?, ?, ?, ?, ?)",
+        (task_id, command, status, exit_code, output, relative_path),
     )
     conn.commit()
     conn.close()
@@ -111,7 +151,7 @@ def list_validations(project_root: Path) -> list[dict[str, Any]]:
     """Return all validations ordered newest first."""
     conn = connect(project_root)
     rows = conn.execute(
-        "SELECT id, task_id, command, status, exit_code, created_at "
+        "SELECT id, task_id, command, status, exit_code, artifact_path, created_at "
         "FROM validations ORDER BY id DESC"
     ).fetchall()
     conn.close()
@@ -122,7 +162,7 @@ def get_last_validation(project_root: Path, task_id: str) -> Optional[dict[str, 
     """Return the most recent validation for a task, or None."""
     conn = connect(project_root)
     row = conn.execute(
-        "SELECT id, task_id, command, status, exit_code, output, created_at "
+        "SELECT id, task_id, command, status, exit_code, output, artifact_path, created_at "
         "FROM validations WHERE task_id = ? ORDER BY id DESC LIMIT 1",
         (task_id,),
     ).fetchone()

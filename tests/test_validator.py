@@ -6,6 +6,8 @@ import subprocess
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import json
+
 import pytest
 
 from scopewrite.db.schema import init_db
@@ -14,6 +16,7 @@ from scopewrite.state import STATE_DIR
 from scopewrite.validator import (
     _record_validation,
     _truncate,
+    _write_artifact,
     get_last_validation,
     list_validations,
     validate_task,
@@ -200,3 +203,74 @@ class TestTruncate:
         assert "[OUTPUT TRUNCATED: exceeded 50 bytes]" in result
         # Should not raise on decode
         result.encode("utf-8")
+
+
+class TestWriteArtifact:
+    def test_creates_json_file(self, tmp_path):
+        _setup_project(tmp_path)
+        path = _write_artifact(tmp_path, "p1-t1", "npm test", 0, "ok\n", "passed", "2026-06-09T12:00:00")
+        assert path.exists()
+        assert path.suffix == ".json"
+
+    def test_artifact_in_task_subdir(self, tmp_path):
+        _setup_project(tmp_path)
+        path = _write_artifact(tmp_path, "p1-t1", "npm test", 0, "ok\n", "passed", "2026-06-09T12:00:00")
+        assert ".scopewrite/validations/p1-t1" in str(path)
+
+    def test_artifact_json_content(self, tmp_path):
+        _setup_project(tmp_path)
+        path = _write_artifact(tmp_path, "p1-t1", "npm test", 0, "all good\n", "passed", "2026-06-09T12:00:00")
+        data = json.loads(path.read_text())
+        assert data["task_id"] == "p1-t1"
+        assert data["command"] == "npm test"
+        assert data["status"] == "passed"
+        assert data["exit_code"] == 0
+        assert data["output"] == "all good\n"
+        assert data["created_at"] == "2026-06-09T12:00:00"
+
+    def test_artifact_filename_uses_timestamp(self, tmp_path):
+        _setup_project(tmp_path)
+        path = _write_artifact(tmp_path, "p1-t1", "npm test", 0, "", "passed", "2026-06-09T12:34:56")
+        assert "2026-06-09T12-34-56" in path.name
+
+    def test_separate_artifacts_per_task(self, tmp_path):
+        _setup_project(tmp_path)
+        p1 = _write_artifact(tmp_path, "t1", "cmd", 0, "", "passed", "2026-06-09T12:00:00")
+        p2 = _write_artifact(tmp_path, "t2", "cmd", 0, "", "passed", "2026-06-09T12:00:01")
+        assert p1.parent != p2.parent
+
+
+class TestArtifactIntegration:
+    def test_record_validation_writes_artifact(self, tmp_path):
+        _setup_project(tmp_path)
+        _record_validation(tmp_path, "p1-t1", "pytest", 0, "passed output")
+        rows = list_validations(tmp_path)
+        artifact_path = rows[0]["artifact_path"]
+        assert artifact_path is not None
+        assert (tmp_path / artifact_path).exists()
+
+    def test_artifact_path_stored_in_db(self, tmp_path):
+        _setup_project(tmp_path)
+        _record_validation(tmp_path, "p1-t1", "pytest", 1, "fail output")
+        last = get_last_validation(tmp_path, "p1-t1")
+        assert last["artifact_path"] is not None
+        assert last["artifact_path"].startswith(".scopewrite/validations/")
+
+    def test_artifact_matches_db_status(self, tmp_path):
+        _setup_project(tmp_path)
+        _record_validation(tmp_path, "p1-t1", "pytest", 1, "oops")
+        last = get_last_validation(tmp_path, "p1-t1")
+        data = json.loads((tmp_path / last["artifact_path"]).read_text())
+        assert data["status"] == "failed"
+        assert data["status"] == last["status"]
+
+    def test_validate_task_artifact_written(self, tmp_path):
+        _setup_project(tmp_path)
+        mock_proc = _mock_popen("test output\n", returncode=0)
+        with patch("subprocess.Popen", return_value=mock_proc):
+            validate_task(tmp_path, "p1-t1", "pytest", enforce_policy=False)
+        last = get_last_validation(tmp_path, "p1-t1")
+        artifact = tmp_path / last["artifact_path"]
+        assert artifact.exists()
+        data = json.loads(artifact.read_text())
+        assert data["output"] == "test output\n"

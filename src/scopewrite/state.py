@@ -46,7 +46,7 @@ def init_project_state(project_root: Path, profile: ProjectProfile) -> None:
     state_dir = project_root / STATE_DIR
     state_dir.mkdir(parents=True, exist_ok=True)
 
-    for subdir in ("blueprints", "phases", "tasks", "runs", "prompts"):
+    for subdir in ("blueprints", "phases", "tasks", "runs", "prompts", "validations"):
         (state_dir / subdir).mkdir(exist_ok=True)
 
     profile_path = state_dir / PROFILE_FILE
