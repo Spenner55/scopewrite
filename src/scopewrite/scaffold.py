@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import re
+import shutil
 import subprocess
+import tempfile
 from pathlib import Path
 
 import yaml
@@ -66,8 +68,6 @@ def create_project(
                 f"Directory already exists and is not empty: {target}\n"
                 "Choose a different name or remove the existing directory."
             )
-    else:
-        target.mkdir(parents=True)
 
     preset = PRESETS[stack_id]
     context: dict[str, str] = {
@@ -77,25 +77,34 @@ def create_project(
         "STACK_NAME": preset.name,
     }
 
-    render_template(stack_id, context, target)
+    parent_dir.mkdir(parents=True, exist_ok=True)
+    tmp_dir = Path(tempfile.mkdtemp(prefix=f".{slug}-", dir=parent_dir))
+    try:
+        render_template(stack_id, context, tmp_dir)
+        _git_init(tmp_dir)
 
-    _git_init(target)
+        profile = ProjectProfile(
+            name=slug,
+            stack=stack_id,
+            auth_mode=auth_mode,
+            billing_mode=billing_mode,
+            app_size=app_size,
+            idea=idea,
+            target_user=target_user,
+            problem=problem,
+            core_workflow=core_workflow,
+        )
+        init_project_state(tmp_dir, profile)
+        _save_intake(tmp_dir, slug, idea, stack_id, auth_mode, billing_mode, app_size,
+                     target_user, problem, core_workflow)
 
-    profile = ProjectProfile(
-        name=slug,
-        stack=stack_id,
-        auth_mode=auth_mode,
-        billing_mode=billing_mode,
-        app_size=app_size,
-        idea=idea,
-        target_user=target_user,
-        problem=problem,
-        core_workflow=core_workflow,
-    )
-    init_project_state(target, profile)
-
-    _save_intake(target, slug, idea, stack_id, auth_mode, billing_mode, app_size,
-                 target_user, problem, core_workflow)
+        # Remove empty target if it was pre-created, then rename atomically.
+        if target.exists():
+            target.rmdir()
+        tmp_dir.rename(target)
+    except Exception:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+        raise
 
     return target
 

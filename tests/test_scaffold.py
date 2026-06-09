@@ -151,3 +151,65 @@ def test_create_project_rejects_unknown_preset(tmp_path):
             app_size="tiny_demo",
             parent_dir=tmp_path,
         )
+
+
+def test_create_project_failure_leaves_no_target(tmp_path):
+    """A failure mid-scaffold must not leave the final target directory behind."""
+    import pytest
+    from unittest.mock import patch
+
+    with patch("scopewrite.scaffold._git_init", side_effect=RuntimeError("git broke")):
+        with pytest.raises(RuntimeError, match="git broke"):
+            create_project(
+                name="atomic-test",
+                idea="Atomic test",
+                stack_id="react-express-postgres",
+                auth_mode="none",
+                billing_mode="none",
+                app_size="tiny_demo",
+                parent_dir=tmp_path,
+            )
+
+    assert not (tmp_path / "atomic-test").exists()
+    # No leftover temp dirs either.
+    leftovers = [p for p in tmp_path.iterdir() if p.name.startswith(".atomic-test-")]
+    assert leftovers == []
+
+
+def test_create_project_failure_during_template_leaves_no_target(tmp_path):
+    """A template rendering failure must not leave any directory at the final path."""
+    import pytest
+    from unittest.mock import patch
+
+    with patch("scopewrite.scaffold.render_template", side_effect=OSError("disk full")):
+        with pytest.raises(OSError, match="disk full"):
+            create_project(
+                name="template-fail",
+                idea="Template failure test",
+                stack_id="react-express-postgres",
+                auth_mode="none",
+                billing_mode="none",
+                app_size="tiny_demo",
+                parent_dir=tmp_path,
+            )
+
+    assert not (tmp_path / "template-fail").exists()
+
+
+def test_create_project_accepts_empty_existing_dir(tmp_path):
+    """An existing empty target directory should be replaced successfully."""
+    target = tmp_path / "empty-dir-app"
+    target.mkdir()
+
+    project = create_project(
+        name="empty-dir-app",
+        idea="Reuse empty dir",
+        stack_id="react-express-postgres",
+        auth_mode="none",
+        billing_mode="none",
+        app_size="tiny_demo",
+        parent_dir=tmp_path,
+    )
+
+    assert project == target
+    assert (project / "README.md").exists()
