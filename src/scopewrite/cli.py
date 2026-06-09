@@ -20,6 +20,7 @@ from scopewrite.commands.prompts import cmd_prompts_generate, cmd_prompts_list, 
 from scopewrite.commands.run import cmd_run_list, cmd_run_next, cmd_run_task
 from scopewrite.commands.scaffold import cmd_scaffold
 from scopewrite.commands.status import cmd_status
+from scopewrite.commands.task import cmd_task_approve, cmd_task_create, cmd_task_list, cmd_task_show
 from scopewrite.commands.templates import cmd_templates_list, cmd_templates_show
 from scopewrite.commands.validate import cmd_validate_list, cmd_validate_run
 from scopewrite.config import ensure_global_config, load_config
@@ -67,6 +68,12 @@ validate_app = typer.Typer(
     no_args_is_help=True,
 )
 app.add_typer(validate_app, name="validate")
+
+task_app = typer.Typer(
+    help="Create, inspect, and approve first-class task YAML files.",
+    no_args_is_help=True,
+)
+app.add_typer(task_app, name="task")
 
 commit_app = typer.Typer(
     help="Commit task changes to git with an approval gate.",
@@ -199,6 +206,36 @@ def plan_list() -> None:
 def plan_approve() -> None:
     """Approve the plan to unlock agent execution."""
     cmd_plan_approve()
+
+
+@task_app.command("create")
+def task_create(
+    task_id: str = typer.Argument(None, help="Single task ID to create (e.g. p1-t1). Omit to create all."),
+) -> None:
+    """Create task YAML files from the approved plan."""
+    cmd_task_create(task_id)
+
+
+@task_app.command("list")
+def task_list() -> None:
+    """List all task YAML files and their approval status."""
+    cmd_task_list()
+
+
+@task_app.command("show")
+def task_show(
+    task_id: str = typer.Argument(..., help="Task ID to display (e.g. p1-t1)"),
+) -> None:
+    """Print the full task YAML for a specific task."""
+    cmd_task_show(task_id)
+
+
+@task_app.command("approve")
+def task_approve(
+    task_id: str = typer.Argument(..., help="Task ID to approve (e.g. p1-t1)"),
+) -> None:
+    """Approve a task to unlock it for agent execution."""
+    cmd_task_approve(task_id)
 
 
 @prompts_app.command("generate")
