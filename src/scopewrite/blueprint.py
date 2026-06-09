@@ -160,8 +160,14 @@ def load_intake(project_root: Path) -> Optional[IntakeData]:
     intake_path = project_root / STATE_DIR / "intake.yml"
     if not intake_path.exists():
         return None
-    data = yaml.safe_load(intake_path.read_text(encoding="utf-8")) or {}
-    app = data.get("app", {})
+    raw = yaml.safe_load(intake_path.read_text(encoding="utf-8"))
+    if raw is None:
+        raw = {}
+    if not isinstance(raw, dict):
+        raise ValueError("intake.yml: expected a YAML mapping at the top level.")
+    app = raw.get("app", {})
+    if not isinstance(app, dict):
+        raise ValueError("intake.yml: 'app' must be a YAML mapping.")
     return IntakeData(
         name=app.get("name", ""),
         idea=app.get("idea", ""),

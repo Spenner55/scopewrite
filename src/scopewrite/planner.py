@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Iterator, Optional
@@ -152,9 +153,75 @@ def stream_plan(
         yield from _stream_anthropic(system_prompt, user_prompt, model, max_tokens)
 
 
+_ID_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_-]*$")
+
+
+def _validate_id(value: object, context: str) -> str:
+    if not isinstance(value, str) or not value:
+        raise ValueError(f"{context}: 'id' must be a non-empty string, got {value!r}.")
+    if not _ID_RE.match(value):
+        raise ValueError(
+            f"{context}: id {value!r} is invalid. "
+            "IDs must start with a letter or digit and contain only letters, digits, hyphens, or underscores."
+        )
+    return value
+
+
+def _require_str(mapping: dict, key: str, context: str) -> str:
+    if key not in mapping:
+        raise ValueError(f"{context}: missing required field '{key}'.")
+    val = mapping[key]
+    if not isinstance(val, str) or not val.strip():
+        raise ValueError(f"{context}: '{key}' must be a non-empty string, got {val!r}.")
+    return val
+
+
+def _build_phases(raw_phases: object, source: str = "plan") -> list[PlanPhase]:
+    """Build and validate PlanPhase list from raw parsed YAML data."""
+    if not isinstance(raw_phases, list):
+        raise ValueError(f"{source}: 'phases' must be a list.")
+
+    phases: list[PlanPhase] = []
+    seen_phase_ids: set[str] = set()
+    seen_task_ids: set[str] = set()
+
+    for i, ph in enumerate(raw_phases):
+        ctx = f"{source} phase[{i}]"
+        if not isinstance(ph, dict):
+            raise ValueError(f"{ctx}: each phase must be a YAML mapping.")
+
+        phase_id = _validate_id(ph.get("id"), ctx)
+        if phase_id in seen_phase_ids:
+            raise ValueError(f"{source}: duplicate phase id {phase_id!r}.")
+        seen_phase_ids.add(phase_id)
+
+        phase_title = _require_str(ph, "title", ctx)
+
+        raw_tasks = ph.get("tasks", [])
+        if not isinstance(raw_tasks, list):
+            raise ValueError(f"{ctx}: 'tasks' must be a list.")
+
+        tasks: list[PlanTask] = []
+        for j, t in enumerate(raw_tasks):
+            tctx = f"{ctx} task[{j}]"
+            if not isinstance(t, dict):
+                raise ValueError(f"{tctx}: each task must be a YAML mapping.")
+
+            task_id = _validate_id(t.get("id"), tctx)
+            if task_id in seen_task_ids:
+                raise ValueError(f"{source}: duplicate task id {task_id!r}.")
+            seen_task_ids.add(task_id)
+
+            task_title = _require_str(t, "title", tctx)
+            tasks.append(PlanTask(id=task_id, title=task_title))
+
+        phases.append(PlanPhase(id=phase_id, title=phase_title, tasks=tasks))
+
+    return phases
+
+
 def parse_plan(yaml_text: str) -> list[PlanPhase]:
     """Parse YAML plan text into PlanPhase list. Raises ValueError on bad structure."""
-    import re
     text = yaml_text.strip()
 
     # Strip <think>...</think> blocks produced by reasoning models (e.g. qwen3, deepseek-r1)
@@ -191,11 +258,7 @@ def parse_plan(yaml_text: str) -> list[PlanPhase]:
     if not isinstance(data, dict) or "phases" not in data:
         raise ValueError("Plan YAML must contain a 'phases' key at the top level.")
 
-    phases: list[PlanPhase] = []
-    for ph in data["phases"]:
-        tasks = [PlanTask(id=str(t["id"]), title=t["title"]) for t in ph.get("tasks", [])]
-        phases.append(PlanPhase(id=str(ph["id"]), title=ph["title"], tasks=tasks))
-    return phases
+    return _build_phases(data["phases"], source="plan")
 
 
 def save_plan(project_root: Path, phases: list[PlanPhase]) -> Path:
@@ -265,12 +328,12 @@ def load_plan(project_root: Path) -> Optional[list[PlanPhase]]:
     plan_path = project_root / STATE_DIR / "plan.yml"
     if not plan_path.exists():
         return None
-    data = yaml.safe_load(plan_path.read_text(encoding="utf-8")) or {}
-    phases: list[PlanPhase] = []
-    for ph in data.get("phases", []):
-        tasks = [PlanTask(id=t["id"], title=t["title"]) for t in ph.get("tasks", [])]
-        phases.append(PlanPhase(id=ph["id"], title=ph["title"], tasks=tasks))
-    return phases
+    raw = yaml.safe_load(plan_path.read_text(encoding="utf-8"))
+    if raw is None:
+        raw = {}
+    if not isinstance(raw, dict):
+        raise ValueError("plan.yml: expected a YAML mapping at the top level.")
+    return _build_phases(raw.get("phases", []), source="plan.yml")
 
 
 def is_plan_approved(project_root: Path) -> bool:

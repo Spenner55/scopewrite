@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields as dc_fields
 from pathlib import Path
 from typing import Optional
 
@@ -78,8 +78,22 @@ def load_profile(project_root: Path) -> Optional[ProjectProfile]:
     if not profile_path.exists():
         return None
     with profile_path.open() as f:
-        data = yaml.safe_load(f) or {}
-    return ProjectProfile(**data)
+        raw = yaml.safe_load(f)
+    if raw is None:
+        raw = {}
+    if not isinstance(raw, dict):
+        raise ValueError(f"{PROFILE_FILE}: expected a YAML mapping at the top level.")
+    for required in ("name", "stack"):
+        if required not in raw:
+            raise ValueError(f"{PROFILE_FILE}: missing required field '{required}'.")
+        if not isinstance(raw[required], str):
+            raise ValueError(
+                f"{PROFILE_FILE}: '{required}' must be a string, "
+                f"got {type(raw[required]).__name__}."
+            )
+    known = {f.name for f in dc_fields(ProjectProfile)}
+    filtered = {k: v for k, v in raw.items() if k in known}
+    return ProjectProfile(**filtered)
 
 
 def is_initialized(project_root: Path) -> bool:

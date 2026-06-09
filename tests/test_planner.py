@@ -10,6 +10,7 @@ from scopewrite.db.schema import connect, init_db
 from scopewrite.planner import (
     PlanPhase,
     PlanTask,
+    _build_phases,
     approve_plan,
     is_plan_approved,
     load_approved_blueprints,
@@ -270,3 +271,128 @@ def test_stream_plan_cli_override(tmp_path):
         result = list(stream_plan(_BLUEPRINTS, tmp_path, generator="claude-code", agent_cfg=cfg))
     mock.assert_called_once()
     assert result == ["phases:\n"]
+
+
+# --- Task 6: strict plan shape validation ---
+
+
+def test_parse_plan_missing_phase_id():
+    bad = "phases:\n  - title: Foundation\n    tasks: []\n"
+    with pytest.raises(ValueError, match="'id'"):
+        parse_plan(bad)
+
+
+def test_parse_plan_missing_phase_title():
+    bad = "phases:\n  - id: p1\n    tasks: []\n"
+    with pytest.raises(ValueError, match="'title'"):
+        parse_plan(bad)
+
+
+def test_parse_plan_missing_task_id():
+    bad = "phases:\n  - id: p1\n    title: Foundation\n    tasks:\n      - title: Init DB\n"
+    with pytest.raises(ValueError, match="'id'"):
+        parse_plan(bad)
+
+
+def test_parse_plan_missing_task_title():
+    bad = "phases:\n  - id: p1\n    title: Foundation\n    tasks:\n      - id: p1-t1\n"
+    with pytest.raises(ValueError, match="'title'"):
+        parse_plan(bad)
+
+
+def test_parse_plan_duplicate_phase_ids():
+    bad = """
+phases:
+  - id: p1
+    title: Foundation
+    tasks: []
+  - id: p1
+    title: Auth
+    tasks: []
+"""
+    with pytest.raises(ValueError, match="duplicate phase id"):
+        parse_plan(bad)
+
+
+def test_parse_plan_duplicate_task_ids():
+    bad = """
+phases:
+  - id: p1
+    title: Foundation
+    tasks:
+      - id: p1-t1
+        title: Init DB
+      - id: p1-t1
+        title: Another task
+"""
+    with pytest.raises(ValueError, match="duplicate task id"):
+        parse_plan(bad)
+
+
+def test_parse_plan_invalid_phase_id_format():
+    bad = "phases:\n  - id: 'bad id!'\n    title: Foundation\n    tasks: []\n"
+    with pytest.raises(ValueError, match="invalid"):
+        parse_plan(bad)
+
+
+def test_parse_plan_invalid_task_id_format():
+    bad = """
+phases:
+  - id: p1
+    title: Foundation
+    tasks:
+      - id: "bad task id!"
+        title: Init DB
+"""
+    with pytest.raises(ValueError, match="invalid"):
+        parse_plan(bad)
+
+
+def test_parse_plan_phase_not_a_mapping():
+    bad = "phases:\n  - Foundation\n"
+    with pytest.raises(ValueError, match="mapping"):
+        parse_plan(bad)
+
+
+def test_parse_plan_task_not_a_mapping():
+    bad = "phases:\n  - id: p1\n    title: Foundation\n    tasks:\n      - Init DB\n"
+    with pytest.raises(ValueError, match="mapping"):
+        parse_plan(bad)
+
+
+def test_load_plan_validates_missing_phase_id(tmp_path):
+    _setup_project(tmp_path)
+    plan_path = tmp_path / STATE_DIR / "plan.yml"
+    plan_path.write_text(
+        yaml.dump({"approved": False, "phases": [{"title": "Foundation", "tasks": []}]})
+    )
+    with pytest.raises(ValueError, match="'id'"):
+        load_plan(tmp_path)
+
+
+def test_load_plan_validates_duplicate_task_ids(tmp_path):
+    _setup_project(tmp_path)
+    plan_path = tmp_path / STATE_DIR / "plan.yml"
+    plan_path.write_text(
+        yaml.dump({
+            "approved": False,
+            "phases": [{
+                "id": "p1",
+                "title": "Foundation",
+                "tasks": [
+                    {"id": "p1-t1", "title": "Init DB"},
+                    {"id": "p1-t1", "title": "Duplicate"},
+                ],
+            }],
+        })
+    )
+    with pytest.raises(ValueError, match="duplicate task id"):
+        load_plan(tmp_path)
+
+
+def test_load_plan_non_dict_raises(tmp_path):
+    _setup_project(tmp_path)
+    plan_path = tmp_path / STATE_DIR / "plan.yml"
+    plan_path.write_text("- just a list\n")
+    with pytest.raises(ValueError, match="expected a YAML mapping"):
+        load_plan(tmp_path)

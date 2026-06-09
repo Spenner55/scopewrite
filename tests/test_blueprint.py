@@ -198,3 +198,31 @@ def test_stream_blueprint_anthropic_no_model_raises(tmp_path):
     spec = _make_spec()
     with pytest.raises(RuntimeError, match="No model set"):
         list(stream_blueprint(spec, intake, generator="anthropic"))
+
+
+# --- Task 6: intake.yml shape validation ---
+
+
+def test_load_intake_non_dict_top_level_raises(tmp_path):
+    state_dir = tmp_path / ".scopewrite"
+    state_dir.mkdir()
+    (state_dir / "intake.yml").write_text("- just a list\n")
+    with pytest.raises(ValueError, match="expected a YAML mapping"):
+        load_intake(tmp_path)
+
+
+def test_load_intake_non_dict_app_raises(tmp_path):
+    state_dir = tmp_path / ".scopewrite"
+    state_dir.mkdir()
+    (state_dir / "intake.yml").write_text("app: not-a-mapping\n")
+    with pytest.raises(ValueError, match="'app' must be a YAML mapping"):
+        load_intake(tmp_path)
+
+
+def test_load_intake_empty_file_returns_intake(tmp_path):
+    state_dir = tmp_path / ".scopewrite"
+    state_dir.mkdir()
+    (state_dir / "intake.yml").write_text("")
+    intake = load_intake(tmp_path)
+    assert intake is not None
+    assert intake.name == ""

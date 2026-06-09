@@ -1,7 +1,11 @@
 """Project state tests."""
 
+import pytest
+import yaml
 
 from scopewrite.state import (
+    PROFILE_FILE,
+    STATE_DIR,
     ProjectProfile,
     find_project_root,
     init_project_state,
@@ -47,3 +51,45 @@ def test_find_project_root(tmp_path):
     nested.mkdir(parents=True)
     found = find_project_root(nested)
     assert found == tmp_path
+
+
+# --- Task 6: project-profile.yml shape validation ---
+
+
+def _write_profile(tmp_path, data):
+    state_dir = tmp_path / STATE_DIR
+    state_dir.mkdir(exist_ok=True)
+    (state_dir / PROFILE_FILE).write_text(yaml.dump(data))
+
+
+def test_load_profile_missing_name_raises(tmp_path):
+    _write_profile(tmp_path, {"stack": "react-express-postgres"})
+    with pytest.raises(ValueError, match="missing required field 'name'"):
+        load_profile(tmp_path)
+
+
+def test_load_profile_missing_stack_raises(tmp_path):
+    _write_profile(tmp_path, {"name": "my-app"})
+    with pytest.raises(ValueError, match="missing required field 'stack'"):
+        load_profile(tmp_path)
+
+
+def test_load_profile_non_string_name_raises(tmp_path):
+    _write_profile(tmp_path, {"name": 42, "stack": "react-express-postgres"})
+    with pytest.raises(ValueError, match="'name' must be a string"):
+        load_profile(tmp_path)
+
+
+def test_load_profile_non_dict_raises(tmp_path):
+    state_dir = tmp_path / STATE_DIR
+    state_dir.mkdir(exist_ok=True)
+    (state_dir / PROFILE_FILE).write_text("- just a list\n")
+    with pytest.raises(ValueError, match="expected a YAML mapping"):
+        load_profile(tmp_path)
+
+
+def test_load_profile_unknown_keys_ignored(tmp_path):
+    _write_profile(tmp_path, {"name": "x", "stack": "s", "unknown_future_key": True})
+    profile = load_profile(tmp_path)
+    assert profile is not None
+    assert profile.name == "x"
