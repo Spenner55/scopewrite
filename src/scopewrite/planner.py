@@ -13,6 +13,7 @@ from scopewrite.blueprint import (
     _stream_claude_code,
     _stream_codex,
     _stream_ollama,
+    _validate_generator,
     load_intake,
 )
 from scopewrite.config import load_config
@@ -101,11 +102,14 @@ def _format_blueprints(blueprints: dict[str, str]) -> str:
 def stream_plan(
     blueprints: dict[str, str],
     project_root: Path,
+    generator: str,
     agent_cfg: "Optional[AgentConfig]" = None,
     model: Optional[str] = None,
     max_tokens: int = 4096,
 ) -> Iterator[str]:
     """Stream plan YAML from the configured generator (ollama, claude-code, codex, or anthropic)."""
+    _validate_generator(generator)
+
     if agent_cfg is None:
         cfg = load_config(project_root)
         agent_cfg = cfg.agent
@@ -132,8 +136,6 @@ def stream_plan(
 
     system_prompt = "\n".join(system_parts)
     user_prompt = _PLAN_PROMPT.format(blueprints=_format_blueprints(blueprints))
-
-    generator = agent_cfg.generator if hasattr(agent_cfg, "generator") else "ollama"
 
     if generator == "claude-code":
         yield from _stream_claude_code(system_prompt, user_prompt, agent_cfg.claude_code_cmd)

@@ -1,14 +1,21 @@
 """Blueprint module tests."""
 
 from pathlib import Path
+from unittest.mock import patch
 
+import pytest
 import yaml
 
 from scopewrite.blueprint import (
     BLUEPRINT_SPECS,
+    VALID_GENERATORS,
+    BlueprintSpec,
+    IntakeData,
+    _validate_generator,
     blueprint_exists,
     load_intake,
     save_blueprint,
+    stream_blueprint,
 )
 
 
@@ -102,3 +109,92 @@ def test_blueprint_exists_false(tmp_path):
 def test_blueprint_exists_true(tmp_path):
     save_blueprint(tmp_path, "product.md", "# Product")
     assert blueprint_exists(tmp_path, "product.md") is True
+
+
+# --- Generator validation ---
+
+def test_valid_generators_set():
+    assert VALID_GENERATORS == {"anthropic", "claude-code", "codex", "ollama"}
+
+
+def test_validate_generator_accepts_valid():
+    for gen in VALID_GENERATORS:
+        _validate_generator(gen)  # must not raise
+
+
+def test_validate_generator_rejects_invalid():
+    with pytest.raises(ValueError, match="Invalid generator"):
+        _validate_generator("openai")
+
+
+def test_validate_generator_rejects_empty():
+    with pytest.raises(ValueError, match="Invalid generator"):
+        _validate_generator("")
+
+
+def test_validate_generator_error_lists_allowed():
+    with pytest.raises(ValueError, match="anthropic"):
+        _validate_generator("unknown")
+
+
+# --- stream_blueprint uses explicit generator ---
+
+def _make_intake(tmp_path: Path) -> IntakeData:
+    _make_intake_yml(tmp_path)
+    intake = load_intake(tmp_path)
+    assert intake is not None
+    return intake
+
+
+def _make_spec() -> BlueprintSpec:
+    return BLUEPRINT_SPECS[0]
+
+
+def test_stream_blueprint_ollama_dispatches(tmp_path):
+    intake = _make_intake(tmp_path)
+    spec = _make_spec()
+    with patch("scopewrite.blueprint._stream_ollama", return_value=iter(["ok"])) as mock:
+        result = list(stream_blueprint(spec, intake, generator="ollama"))
+    mock.assert_called_once()
+    assert result == ["ok"]
+
+
+def test_stream_blueprint_claude_code_dispatches(tmp_path):
+    intake = _make_intake(tmp_path)
+    spec = _make_spec()
+    with patch("scopewrite.blueprint._stream_claude_code", return_value=iter(["ok"])) as mock:
+        result = list(stream_blueprint(spec, intake, generator="claude-code"))
+    mock.assert_called_once()
+    assert result == ["ok"]
+
+
+def test_stream_blueprint_codex_dispatches(tmp_path):
+    intake = _make_intake(tmp_path)
+    spec = _make_spec()
+    with patch("scopewrite.blueprint._stream_codex", return_value=iter(["ok"])) as mock:
+        result = list(stream_blueprint(spec, intake, generator="codex"))
+    mock.assert_called_once()
+    assert result == ["ok"]
+
+
+def test_stream_blueprint_anthropic_dispatches(tmp_path):
+    intake = _make_intake(tmp_path)
+    spec = _make_spec()
+    with patch("scopewrite.blueprint._stream_anthropic", return_value=iter(["ok"])) as mock:
+        result = list(stream_blueprint(spec, intake, generator="anthropic", model="claude-3-5-haiku-20241022"))
+    mock.assert_called_once()
+    assert result == ["ok"]
+
+
+def test_stream_blueprint_invalid_generator_raises(tmp_path):
+    intake = _make_intake(tmp_path)
+    spec = _make_spec()
+    with pytest.raises(ValueError, match="Invalid generator"):
+        list(stream_blueprint(spec, intake, generator="gpt4"))
+
+
+def test_stream_blueprint_anthropic_no_model_raises(tmp_path):
+    intake = _make_intake(tmp_path)
+    spec = _make_spec()
+    with pytest.raises(RuntimeError, match="No model set"):
+        list(stream_blueprint(spec, intake, generator="anthropic"))

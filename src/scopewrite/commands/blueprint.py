@@ -39,9 +39,6 @@ def cmd_blueprint_generate(generator: Optional[str] = None) -> None:
     model = cfg.agent.blueprint_anthropic_model
     max_tokens = cfg.anthropic.max_tokens
 
-    # Override the generator on the agent config so stream_blueprint sees it.
-    agent_cfg = cfg.agent.model_copy(update={"generator": resolved_generator})
-
     c.rule(f"Generating Blueprints — {intake.name}")
     c.info(f"Generator: {resolved_generator}")
     if resolved_generator == "anthropic":
@@ -59,7 +56,7 @@ def cmd_blueprint_generate(generator: Optional[str] = None) -> None:
 
         try:
             for chunk in stream_blueprint(
-                spec, intake, agent_cfg=agent_cfg, model=model, max_tokens=max_tokens
+                spec, intake, generator=resolved_generator, agent_cfg=cfg.agent, model=model, max_tokens=max_tokens
             ):
                 print(chunk, end="", flush=True)
                 content_parts.append(chunk)

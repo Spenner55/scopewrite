@@ -144,6 +144,16 @@ BLUEPRINT_SPECS: list[BlueprintSpec] = [
 
 _BLUEPRINT_INDEX = {spec.filename: spec for spec in BLUEPRINT_SPECS}
 
+VALID_GENERATORS = frozenset({"anthropic", "claude-code", "codex", "ollama"})
+
+
+def _validate_generator(generator: str) -> None:
+    if generator not in VALID_GENERATORS:
+        raise ValueError(
+            f"Invalid generator {generator!r}. "
+            f"Allowed values: {', '.join(sorted(VALID_GENERATORS))}"
+        )
+
 
 def load_intake(project_root: Path) -> Optional[IntakeData]:
     """Load intake.yml from a project's state directory."""
@@ -379,19 +389,20 @@ def _stream_anthropic(system_prompt: str, user_prompt: str, model: str, max_toke
 def stream_blueprint(
     spec: BlueprintSpec,
     intake: IntakeData,
+    generator: str,
     agent_cfg: "Optional[AgentConfig]" = None,
     model: "Optional[str]" = None,
     max_tokens: int = 4096,
 ) -> Iterator[str]:
     """Dispatch blueprint generation to the configured backend."""
+    _validate_generator(generator)
     system_prompt = _build_system_prompt(intake)
 
     if agent_cfg is None:
-        generator, claude_cmd, codex_cmd, ollama_host, ollama_model = (
-            "anthropic", "claude", "codex", "http://localhost:11434", "llama3"
+        claude_cmd, codex_cmd, ollama_host, ollama_model = (
+            "claude", "codex", "http://localhost:11434", "llama3"
         )
     else:
-        generator = agent_cfg.generator  # type: ignore[attr-defined]  # fixed in Task 2
         claude_cmd = agent_cfg.claude_code_cmd
         codex_cmd = agent_cfg.codex_cmd
         ollama_host = agent_cfg.ollama_host

@@ -53,7 +53,6 @@ def cmd_plan_generate(generator: Optional[str] = None) -> None:
     c.info(f"Blueprints: {approved}/{total} approved")
     console.print()
 
-    agent_cfg = cfg.agent.model_copy(update={"generator": resolved_generator})
     model = cfg.agent.plan_anthropic_model if resolved_generator == "anthropic" else None
 
     content_parts: list[str] = []
@@ -61,7 +60,8 @@ def cmd_plan_generate(generator: Optional[str] = None) -> None:
         for chunk in stream_plan(
             blueprints,
             project_root,
-            agent_cfg=agent_cfg,
+            generator=resolved_generator,
+            agent_cfg=cfg.agent,
             model=model,
             max_tokens=cfg.anthropic.max_tokens,
         ):

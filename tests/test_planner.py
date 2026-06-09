@@ -1,6 +1,7 @@
 """Tests for the planner module."""
 
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 import yaml
@@ -15,6 +16,7 @@ from scopewrite.planner import (
     load_plan,
     parse_plan,
     save_plan,
+    stream_plan,
 )
 from scopewrite.state import STATE_DIR
 
@@ -197,3 +199,74 @@ def test_load_approved_blueprints_skips_unapproved(tmp_path):
     result = load_approved_blueprints(tmp_path)
     assert "product.md" in result
     assert "backend.md" not in result
+
+
+# --- stream_plan uses explicit generator ---
+
+_BLUEPRINTS = {"product.md": "# Product Vision\nA great app."}
+
+
+def test_stream_plan_invalid_generator_raises(tmp_path):
+    _setup_project(tmp_path)
+    with pytest.raises(ValueError, match="Invalid generator"):
+        list(stream_plan(_BLUEPRINTS, tmp_path, generator="gpt4"))
+
+
+def test_stream_plan_ollama_dispatches(tmp_path):
+    _setup_project(tmp_path)
+    with patch("scopewrite.planner._stream_ollama", return_value=iter(["phases:\n"])) as mock:
+        result = list(stream_plan(_BLUEPRINTS, tmp_path, generator="ollama"))
+    mock.assert_called_once()
+    assert result == ["phases:\n"]
+
+
+def test_stream_plan_claude_code_dispatches(tmp_path):
+    _setup_project(tmp_path)
+    with patch("scopewrite.planner._stream_claude_code", return_value=iter(["phases:\n"])) as mock:
+        result = list(stream_plan(_BLUEPRINTS, tmp_path, generator="claude-code"))
+    mock.assert_called_once()
+    assert result == ["phases:\n"]
+
+
+def test_stream_plan_codex_dispatches(tmp_path):
+    _setup_project(tmp_path)
+    with patch("scopewrite.planner._stream_codex", return_value=iter(["phases:\n"])) as mock:
+        result = list(stream_plan(_BLUEPRINTS, tmp_path, generator="codex"))
+    mock.assert_called_once()
+    assert result == ["phases:\n"]
+
+
+def test_stream_plan_anthropic_dispatches(tmp_path):
+    _setup_project(tmp_path)
+    with patch("scopewrite.planner._stream_anthropic", return_value=iter(["phases:\n"])) as mock:
+        result = list(stream_plan(_BLUEPRINTS, tmp_path, generator="anthropic", model="claude-3-5-haiku-20241022"))
+    mock.assert_called_once()
+    assert result == ["phases:\n"]
+
+
+def test_stream_plan_anthropic_no_model_raises(tmp_path):
+    _setup_project(tmp_path)
+    with pytest.raises(RuntimeError, match="No model set"):
+        list(stream_plan(_BLUEPRINTS, tmp_path, generator="anthropic"))
+
+
+def test_stream_plan_uses_configured_default(tmp_path):
+    """Default generator from AgentConfig is passed through without dynamic attribute injection."""
+    _setup_project(tmp_path)
+    from scopewrite.config import AgentConfig
+    cfg = AgentConfig(plan_generator="ollama")
+    with patch("scopewrite.planner._stream_ollama", return_value=iter(["phases:\n"])) as mock:
+        result = list(stream_plan(_BLUEPRINTS, tmp_path, generator=cfg.plan_generator, agent_cfg=cfg))
+    mock.assert_called_once()
+    assert result == ["phases:\n"]
+
+
+def test_stream_plan_cli_override(tmp_path):
+    """Explicit generator arg overrides the config default."""
+    _setup_project(tmp_path)
+    from scopewrite.config import AgentConfig
+    cfg = AgentConfig(plan_generator="ollama")
+    with patch("scopewrite.planner._stream_claude_code", return_value=iter(["phases:\n"])) as mock:
+        result = list(stream_plan(_BLUEPRINTS, tmp_path, generator="claude-code", agent_cfg=cfg))
+    mock.assert_called_once()
+    assert result == ["phases:\n"]
