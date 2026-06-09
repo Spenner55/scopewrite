@@ -7,19 +7,11 @@ from pathlib import Path
 import typer
 
 from scopewrite import console as c
+from scopewrite.commands._helpers import require_project_root
 from scopewrite.config import load_config
 from scopewrite.console import console
 from scopewrite.planner import is_plan_approved
 from scopewrite.runner import find_next_task, list_runs, run_task
-from scopewrite.state import find_project_root
-
-
-def _require_project() -> Path:
-    project_root = find_project_root(Path.cwd())
-    if project_root is None:
-        c.error("Not inside a ScopeWrite project. Run 'sw init' or 'sw new' first.")
-        raise typer.Exit(1)
-    return project_root
 
 
 def _require_approved_plan(project_root: Path) -> None:
@@ -51,7 +43,7 @@ def _ensure_safe_permission_mode(permission_mode: str) -> str:
 
 def cmd_run_task(task_id: str, adapter: str, permission_mode: str = "acceptEdits") -> None:
     """Execute a specific task using an agent adapter."""
-    project_root = _require_project()
+    project_root = require_project_root()
     _require_approved_plan(project_root)
     cfg = load_config(project_root)
 
@@ -90,7 +82,7 @@ def cmd_run_task(task_id: str, adapter: str, permission_mode: str = "acceptEdits
 
 def cmd_run_next(adapter: str, permission_mode: str = "acceptEdits") -> None:
     """Execute the next pending task."""
-    project_root = _require_project()
+    project_root = require_project_root()
     _require_approved_plan(project_root)
 
     task_id = find_next_task(project_root)
@@ -105,7 +97,7 @@ def cmd_run_next(adapter: str, permission_mode: str = "acceptEdits") -> None:
 
 def cmd_run_list() -> None:
     """Show run history."""
-    project_root = _require_project()
+    project_root = require_project_root()
 
     runs = list_runs(project_root)
     if not runs:

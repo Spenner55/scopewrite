@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from pathlib import Path
 from typing import Optional
 
 import typer
@@ -20,15 +19,13 @@ from scopewrite.planner import (
     save_plan,
     stream_plan,
 )
-from scopewrite.state import STATE_DIR, find_project_root
+from scopewrite.commands._helpers import require_project_root
+from scopewrite.state import STATE_DIR
 
 
 def cmd_plan_generate(generator: Optional[str] = None) -> None:
     """Generate an implementation plan from approved blueprints."""
-    project_root = find_project_root(Path.cwd())
-    if project_root is None:
-        c.error("Not inside a ScopeWrite project. Run 'sw init' or 'sw new' first.")
-        raise typer.Exit(1)
+    project_root = require_project_root()
 
     blueprints = load_approved_blueprints(project_root)
     if not blueprints:
@@ -108,10 +105,7 @@ def cmd_plan_generate(generator: Optional[str] = None) -> None:
 
 def cmd_plan_list() -> None:
     """List phases and tasks with their current status."""
-    project_root = find_project_root(Path.cwd())
-    if project_root is None:
-        c.error("Not inside a ScopeWrite project.")
-        raise typer.Exit(1)
+    project_root = require_project_root()
 
     phases = load_plan(project_root)
     if phases is None:
@@ -132,10 +126,7 @@ def cmd_plan_list() -> None:
 
 def cmd_plan_approve() -> None:
     """Approve the generated plan to unlock agent execution."""
-    project_root = find_project_root(Path.cwd())
-    if project_root is None:
-        c.error("Not inside a ScopeWrite project.")
-        raise typer.Exit(1)
+    project_root = require_project_root()
 
     if is_plan_approved(project_root):
         c.warn("Plan is already approved.")

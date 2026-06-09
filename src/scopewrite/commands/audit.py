@@ -2,27 +2,15 @@
 
 from __future__ import annotations
 
-from pathlib import Path
-
-import typer
-
 from scopewrite import console as c
 from scopewrite.console import console
 from scopewrite.auditor import get_git_diff, get_git_diff_stat, get_last_transcript
-from scopewrite.state import find_project_root
-
-
-def _require_project() -> Path:
-    project_root = find_project_root(Path.cwd())
-    if project_root is None:
-        c.error("Not inside a ScopeWrite project. Run 'sw init' or 'sw new' first.")
-        raise typer.Exit(1)
-    return project_root
+from scopewrite.commands._helpers import require_project_root
 
 
 def cmd_audit_show(task_id: str, full: bool) -> None:
     """Show git diff and transcript for a completed task."""
-    project_root = _require_project()
+    project_root = require_project_root()
 
     c.rule(f"Audit: {task_id}")
     console.print()

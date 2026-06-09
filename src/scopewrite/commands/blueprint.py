@@ -16,18 +16,16 @@ from scopewrite.blueprint import (
     save_blueprint,
     stream_blueprint,
 )
+from scopewrite.commands._helpers import require_project_root
 from scopewrite.config import load_config
 from scopewrite.console import console
 from scopewrite.db.schema import connect
-from scopewrite.state import STATE_DIR, find_project_root
+from scopewrite.state import STATE_DIR
 
 
 def cmd_blueprint_generate(generator: Optional[str] = None) -> None:
     """Generate all blueprint documents from intake data using the configured generator."""
-    project_root = find_project_root(Path.cwd())
-    if project_root is None:
-        c.error("Not inside a ScopeWrite project. Run 'sw init' or 'sw new' first.")
-        raise typer.Exit(1)
+    project_root = require_project_root()
 
     intake = load_intake(project_root)
     if intake is None:
@@ -99,10 +97,7 @@ def cmd_blueprint_generate(generator: Optional[str] = None) -> None:
 
 def cmd_blueprint_list() -> None:
     """List blueprints and their approval status."""
-    project_root = find_project_root(Path.cwd())
-    if project_root is None:
-        c.error("Not inside a ScopeWrite project.")
-        raise typer.Exit(1)
+    project_root = require_project_root()
 
     bp_dir = project_root / STATE_DIR / "blueprints"
     if not bp_dir.exists():
@@ -117,8 +112,8 @@ def cmd_blueprint_list() -> None:
         for row in rows:
             if row["approved"]:
                 approved_names.add(row["name"])
-    except Exception:
-        pass
+    except Exception as exc:
+        c.warn(f"Could not read blueprint approval state from database: {exc}")
 
     table = Table(title="Blueprints", show_header=True, header_style="bold")
     table.add_column("File", style="cyan", no_wrap=True)
@@ -138,10 +133,7 @@ def cmd_blueprint_list() -> None:
 
 def cmd_blueprint_approve(name: Optional[str], all_blueprints: bool) -> None:
     """Approve one blueprint by filename, or all at once with --all."""
-    project_root = find_project_root(Path.cwd())
-    if project_root is None:
-        c.error("Not inside a ScopeWrite project.")
-        raise typer.Exit(1)
+    project_root = require_project_root()
 
     bp_dir = project_root / STATE_DIR / "blueprints"
 

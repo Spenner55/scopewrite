@@ -2,11 +2,10 @@
 
 from __future__ import annotations
 
-from pathlib import Path
-
 import typer
 
 from scopewrite import console as c
+from scopewrite.commands._helpers import require_project_root
 from scopewrite.console import console
 from scopewrite.planner import is_plan_approved
 from scopewrite.prompt_gen import (
@@ -15,15 +14,11 @@ from scopewrite.prompt_gen import (
     load_task_prompt,
     prompts_dir,
 )
-from scopewrite.state import find_project_root
 
 
 def cmd_prompts_generate() -> None:
     """Generate per-task prompt files from the approved plan."""
-    project_root = find_project_root(Path.cwd())
-    if project_root is None:
-        c.error("Not inside a ScopeWrite project. Run 'sw init' or 'sw new' first.")
-        raise typer.Exit(1)
+    project_root = require_project_root()
 
     if not is_plan_approved(project_root):
         c.error(
@@ -52,10 +47,7 @@ def cmd_prompts_generate() -> None:
 
 def cmd_prompts_list() -> None:
     """List all generated task prompt files."""
-    project_root = find_project_root(Path.cwd())
-    if project_root is None:
-        c.error("Not inside a ScopeWrite project.")
-        raise typer.Exit(1)
+    project_root = require_project_root()
 
     entries = list_generated_prompts(project_root)
     if not entries:
@@ -77,10 +69,7 @@ def cmd_prompts_list() -> None:
 
 def cmd_prompts_show(task_id: str) -> None:
     """Print the prompt for a specific task."""
-    project_root = find_project_root(Path.cwd())
-    if project_root is None:
-        c.error("Not inside a ScopeWrite project.")
-        raise typer.Exit(1)
+    project_root = require_project_root()
 
     entries = list_generated_prompts(project_root)
     if not entries:

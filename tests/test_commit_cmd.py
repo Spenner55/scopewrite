@@ -40,7 +40,7 @@ class TestTaskIdRequiredBeforeCommit:
     def test_rejects_nonexistent_task_with_default_message(self, tmp_path):
         _setup_project(tmp_path)
         with (
-            patch("scopewrite.commands.commit.find_project_root", return_value=tmp_path),
+            patch("scopewrite.commands._helpers.find_project_root", return_value=tmp_path),
             patch("scopewrite.commands.commit.load_config", return_value=_DEFAULT_CFG),
             pytest.raises(typer.Exit),
         ):
@@ -50,7 +50,7 @@ class TestTaskIdRequiredBeforeCommit:
         """A custom --message must not bypass task-ID validation."""
         _setup_project(tmp_path)
         with (
-            patch("scopewrite.commands.commit.find_project_root", return_value=tmp_path),
+            patch("scopewrite.commands._helpers.find_project_root", return_value=tmp_path),
             patch("scopewrite.commands.commit.load_config", return_value=_DEFAULT_CFG),
             pytest.raises(typer.Exit),
         ):
@@ -60,7 +60,7 @@ class TestTaskIdRequiredBeforeCommit:
         _setup_project(tmp_path)
         summary = _mock_summary()
         with (
-            patch("scopewrite.commands.commit.find_project_root", return_value=tmp_path),
+            patch("scopewrite.commands._helpers.find_project_root", return_value=tmp_path),
             patch("scopewrite.commands.commit.load_config", return_value=_DEFAULT_CFG),
             patch("scopewrite.commands.commit.git_status_detailed", return_value=summary),
             patch("scopewrite.git_utils.git_stage_all"),
@@ -75,7 +75,7 @@ class TestGitStatusFailure:
     def test_exits_when_git_status_raises(self, tmp_path):
         _setup_project(tmp_path)
         with (
-            patch("scopewrite.commands.commit.find_project_root", return_value=tmp_path),
+            patch("scopewrite.commands._helpers.find_project_root", return_value=tmp_path),
             patch("scopewrite.commands.commit.load_config", return_value=_DEFAULT_CFG),
             patch(
                 "scopewrite.commands.commit.git_status_detailed",
@@ -88,7 +88,7 @@ class TestGitStatusFailure:
     def test_exits_when_working_tree_clean(self, tmp_path):
         _setup_project(tmp_path)
         with (
-            patch("scopewrite.commands.commit.find_project_root", return_value=tmp_path),
+            patch("scopewrite.commands._helpers.find_project_root", return_value=tmp_path),
             patch("scopewrite.commands.commit.load_config", return_value=_DEFAULT_CFG),
             patch("scopewrite.commands.commit.git_status_detailed", return_value=GitStatusSummary()),
             pytest.raises(typer.Exit),
@@ -101,7 +101,7 @@ class TestStateFileWarning:
         _setup_project(tmp_path)
         summary = _mock_summary(untracked=[".scopewrite/state.db"])
         with (
-            patch("scopewrite.commands.commit.find_project_root", return_value=tmp_path),
+            patch("scopewrite.commands._helpers.find_project_root", return_value=tmp_path),
             patch("scopewrite.commands.commit.load_config", return_value=_DEFAULT_CFG),
             patch("scopewrite.commands.commit.git_status_detailed", return_value=summary),
             patch("scopewrite.git_utils.git_stage_all"),

@@ -78,7 +78,7 @@ def test_blueprint_approval_disabled_auto_approves(tmp_path):
     cfg = ScopeWriteConfig(safety=SafetyConfig(require_blueprint_approval=False))
 
     with (
-        patch("scopewrite.commands.blueprint.find_project_root", return_value=tmp_path),
+        patch("scopewrite.commands._helpers.find_project_root", return_value=tmp_path),
         patch("scopewrite.commands.blueprint.load_config", return_value=cfg),
         patch("scopewrite.commands.blueprint.load_intake") as mock_intake,
         patch("scopewrite.commands.blueprint.stream_blueprint", return_value=iter(["# Content"])),
@@ -104,7 +104,7 @@ def test_blueprint_approval_enabled_does_not_auto_approve(tmp_path):
     cfg = ScopeWriteConfig(safety=SafetyConfig(require_blueprint_approval=True))
 
     with (
-        patch("scopewrite.commands.blueprint.find_project_root", return_value=tmp_path),
+        patch("scopewrite.commands._helpers.find_project_root", return_value=tmp_path),
         patch("scopewrite.commands.blueprint.load_config", return_value=cfg),
         patch("scopewrite.commands.blueprint.load_intake") as mock_intake,
         patch("scopewrite.commands.blueprint.stream_blueprint", return_value=iter(["# Content"])),
@@ -148,7 +148,7 @@ def test_task_approval_disabled_auto_approves_plan(tmp_path):
     cfg = ScopeWriteConfig(safety=SafetyConfig(require_task_approval=False))
 
     with (
-        patch("scopewrite.commands.plan.find_project_root", return_value=tmp_path),
+        patch("scopewrite.commands._helpers.find_project_root", return_value=tmp_path),
         patch("scopewrite.commands.plan.load_config", return_value=cfg),
         patch("scopewrite.commands.plan.load_approved_blueprints", return_value={"product.md": "# Product Vision"}),
         patch("scopewrite.commands.plan.stream_plan", return_value=iter([_SAMPLE_PLAN_YAML])),
@@ -166,7 +166,7 @@ def test_task_approval_enabled_leaves_plan_unapproved(tmp_path):
     cfg = ScopeWriteConfig(safety=SafetyConfig(require_task_approval=True))
 
     with (
-        patch("scopewrite.commands.plan.find_project_root", return_value=tmp_path),
+        patch("scopewrite.commands._helpers.find_project_root", return_value=tmp_path),
         patch("scopewrite.commands.plan.load_config", return_value=cfg),
         patch("scopewrite.commands.plan.load_approved_blueprints", return_value={"product.md": "# Product Vision"}),
         patch("scopewrite.commands.plan.stream_plan", return_value=iter([_SAMPLE_PLAN_YAML])),
@@ -192,7 +192,7 @@ def test_commit_approval_disabled_skips_confirmation(tmp_path):
     _staged_summary = GitStatusSummary(staged=["src/main.py"])
 
     with (
-        patch("scopewrite.commands.commit.find_project_root", return_value=tmp_path),
+        patch("scopewrite.commands._helpers.find_project_root", return_value=tmp_path),
         patch("scopewrite.commands.commit.load_config", return_value=cfg),
         patch("scopewrite.commands.commit.get_task_title", return_value="Init DB"),
         patch("scopewrite.commands.commit.git_status_detailed", return_value=_staged_summary),
@@ -216,7 +216,7 @@ def test_commit_approval_enabled_prompts_confirmation(tmp_path):
     _staged_summary = GitStatusSummary(staged=["src/main.py"])
 
     with (
-        patch("scopewrite.commands.commit.find_project_root", return_value=tmp_path),
+        patch("scopewrite.commands._helpers.find_project_root", return_value=tmp_path),
         patch("scopewrite.commands.commit.load_config", return_value=cfg),
         patch("scopewrite.commands.commit.get_task_title", return_value="Init DB"),
         patch("scopewrite.commands.commit.git_status_detailed", return_value=_staged_summary),

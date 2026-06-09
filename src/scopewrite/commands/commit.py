@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-from pathlib import Path
 from typing import Optional
 
 import typer
 
 from scopewrite import console as c
 from scopewrite.console import console
+from scopewrite.commands._helpers import require_project_root
 from scopewrite.config import load_config
 from scopewrite.git_utils import (
     GitStatusSummary,
@@ -19,15 +19,6 @@ from scopewrite.git_utils import (
     git_status_detailed,
     list_commits,
 )
-from scopewrite.state import find_project_root
-
-
-def _require_project() -> Path:
-    project_root = find_project_root(Path.cwd())
-    if project_root is None:
-        c.error("Not inside a ScopeWrite project. Run 'sw init' or 'sw new' first.")
-        raise typer.Exit(1)
-    return project_root
 
 
 def _print_status_summary(summary: GitStatusSummary) -> None:
@@ -47,7 +38,7 @@ def _print_status_summary(summary: GitStatusSummary) -> None:
 
 def cmd_commit_task(task_id: str, message: Optional[str], yes: bool) -> None:
     """Stage and commit all changes for a task."""
-    project_root = _require_project()
+    project_root = require_project_root()
     cfg = load_config(project_root)
 
     # Always verify the task exists, even when a custom message is supplied.
@@ -121,7 +112,7 @@ def cmd_commit_task(task_id: str, message: Optional[str], yes: bool) -> None:
 
 def cmd_commit_list() -> None:
     """List all commits recorded by ScopeWrite."""
-    project_root = _require_project()
+    project_root = require_project_root()
 
     commits = list_commits(project_root)
     if not commits:
