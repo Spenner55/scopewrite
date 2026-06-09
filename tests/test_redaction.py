@@ -187,6 +187,11 @@ def _setup_project(tmp_path: Path) -> Path:
 
 
 class TestTranscriptRedaction:
+    @pytest.fixture(autouse=True)
+    def clean_tree(self):
+        with patch("scopewrite.runner.is_working_tree_clean", return_value=True):
+            yield
+
     def test_api_key_in_output_is_redacted_in_transcript(self, tmp_path):
         _setup_project(tmp_path)
         secret_line = "sk-ant-api03-abcdefghijklmnopqrstuvwxyz123456"

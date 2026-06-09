@@ -15,9 +15,11 @@ from scopewrite.git_utils import (
     commit_task,
     default_commit_message,
     get_task_title,
+    get_working_tree_changes,
     git_stage_all,
     git_status_detailed,
     git_status_short,
+    is_working_tree_clean,
     list_commits,
 )
 from scopewrite.planner import PlanPhase, PlanTask, save_plan
@@ -118,6 +120,86 @@ class TestGitStatusDetailed:
         with patch("subprocess.run", return_value=_mock_run("M  src/foo.py\n")):
             summary = git_status_detailed(tmp_path)
         assert summary.local_state_files() == []
+
+
+class TestIsWorkingTreeClean:
+    def test_returns_true_when_clean(self, tmp_path):
+        _setup_project(tmp_path)
+        with patch("subprocess.run", return_value=_mock_run("")):
+            assert is_working_tree_clean(tmp_path) is True
+
+    def test_returns_false_when_staged_file(self, tmp_path):
+        _setup_project(tmp_path)
+        with patch("subprocess.run", return_value=_mock_run("M  src/foo.py\n")):
+            assert is_working_tree_clean(tmp_path) is False
+
+    def test_returns_false_when_unstaged_file(self, tmp_path):
+        _setup_project(tmp_path)
+        with patch("subprocess.run", return_value=_mock_run(" M src/bar.py\n")):
+            assert is_working_tree_clean(tmp_path) is False
+
+    def test_returns_false_when_untracked_file(self, tmp_path):
+        _setup_project(tmp_path)
+        with patch("subprocess.run", return_value=_mock_run("?? notes.txt\n")):
+            assert is_working_tree_clean(tmp_path) is False
+
+    def test_returns_false_on_git_failure(self, tmp_path):
+        _setup_project(tmp_path)
+        with patch("subprocess.run", return_value=_mock_run("", returncode=128, stderr="fatal")):
+            assert is_working_tree_clean(tmp_path) is False
+
+    def test_returns_false_on_os_error(self, tmp_path):
+        _setup_project(tmp_path)
+        with patch("subprocess.run", side_effect=OSError("git not found")):
+            assert is_working_tree_clean(tmp_path) is False
+
+
+class TestGetWorkingTreeChanges:
+    def test_returns_empty_when_clean(self, tmp_path):
+        _setup_project(tmp_path)
+        with patch("subprocess.run", return_value=_mock_run("")):
+            assert get_working_tree_changes(tmp_path) == []
+
+    def test_returns_staged_file(self, tmp_path):
+        _setup_project(tmp_path)
+        with patch("subprocess.run", return_value=_mock_run("M  src/foo.py\n")):
+            assert get_working_tree_changes(tmp_path) == ["src/foo.py"]
+
+    def test_returns_unstaged_file(self, tmp_path):
+        _setup_project(tmp_path)
+        with patch("subprocess.run", return_value=_mock_run(" M src/bar.py\n")):
+            assert get_working_tree_changes(tmp_path) == ["src/bar.py"]
+
+    def test_returns_untracked_file(self, tmp_path):
+        _setup_project(tmp_path)
+        with patch("subprocess.run", return_value=_mock_run("?? notes.txt\n")):
+            assert get_working_tree_changes(tmp_path) == ["notes.txt"]
+
+    def test_returns_deleted_file(self, tmp_path):
+        _setup_project(tmp_path)
+        with patch("subprocess.run", return_value=_mock_run(" D old.py\n")):
+            assert get_working_tree_changes(tmp_path) == ["old.py"]
+
+    def test_returns_destination_of_renamed_file(self, tmp_path):
+        _setup_project(tmp_path)
+        with patch("subprocess.run", return_value=_mock_run("R  old.py -> new.py\n")):
+            assert get_working_tree_changes(tmp_path) == ["new.py"]
+
+    def test_returns_multiple_files(self, tmp_path):
+        _setup_project(tmp_path)
+        with patch("subprocess.run", return_value=_mock_run("M  src/a.py\n?? b.txt\n D c.py\n")):
+            result = get_working_tree_changes(tmp_path)
+        assert result == ["src/a.py", "b.txt", "c.py"]
+
+    def test_returns_empty_on_git_failure(self, tmp_path):
+        _setup_project(tmp_path)
+        with patch("subprocess.run", return_value=_mock_run("", returncode=128, stderr="fatal")):
+            assert get_working_tree_changes(tmp_path) == []
+
+    def test_returns_empty_on_os_error(self, tmp_path):
+        _setup_project(tmp_path)
+        with patch("subprocess.run", side_effect=OSError("git not found")):
+            assert get_working_tree_changes(tmp_path) == []
 
 
 class TestGitStatusShort:

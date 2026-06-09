@@ -223,11 +223,16 @@ def run_task_cmd(
         "--permission-mode",
         help="Claude permission mode: acceptEdits | auto | bypassPermissions",
     ),
+    allow_dirty: bool = typer.Option(
+        False,
+        "--allow-dirty",
+        help="Skip the clean working tree check (shows a warning).",
+    ),
 ) -> None:
     """Execute a specific task using an agent adapter."""
     if permission_mode is None:
         permission_mode = load_config().agent.claude_permission_mode
-    cmd_run_task(task_id, adapter, permission_mode)
+    cmd_run_task(task_id, adapter, permission_mode, allow_dirty=allow_dirty)
 
 
 @run_app.command("next")
@@ -238,11 +243,16 @@ def run_next_cmd(
         "--permission-mode",
         help="Claude permission mode: acceptEdits | auto | bypassPermissions",
     ),
+    allow_dirty: bool = typer.Option(
+        False,
+        "--allow-dirty",
+        help="Skip the clean working tree check (shows a warning).",
+    ),
 ) -> None:
     """Execute the next pending task."""
     if permission_mode is None:
         permission_mode = load_config().agent.claude_permission_mode
-    cmd_run_next(adapter, permission_mode)
+    cmd_run_next(adapter, permission_mode, allow_dirty=allow_dirty)
 
 
 @run_app.command("list")

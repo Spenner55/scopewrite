@@ -19,6 +19,7 @@ from scopewrite.agent_process import (
     run_agent_process,
 )
 from scopewrite.db.schema import connect, db_transaction
+from scopewrite.git_utils import get_working_tree_changes, is_working_tree_clean
 from scopewrite.prompt_gen import list_generated_prompts, load_task_prompt
 from scopewrite.redaction import redact, truncate_transcript
 from scopewrite.state import STATE_DIR
@@ -284,6 +285,7 @@ def run_task(
     approval_default_response: Literal["deny", "approve"] = "deny",
     approval_callback: Optional[Callable[[ApprovalRequest], bool]] = None,
     non_interactive: bool = False,
+    allow_dirty: bool = False,
 ) -> int:
     """Execute a task using the specified agent adapter. Returns exit code."""
     if permission_mode not in VALID_PERMISSION_MODES:
@@ -291,6 +293,22 @@ def run_task(
             f"Invalid permission mode '{permission_mode}'. "
             f"Supported values: {', '.join(sorted(VALID_PERMISSION_MODES))}"
         )
+
+    if not is_working_tree_clean(project_root):
+        if allow_dirty:
+            sys.stdout.write(
+                "\nWARNING:\nRepository contains uncommitted changes.\n"
+                "Execution proceeding because --allow-dirty was specified.\n\n"
+            )
+            sys.stdout.flush()
+        else:
+            changed = get_working_tree_changes(project_root)
+            file_list = "\n".join(f"- {f}" for f in changed)
+            raise RuntimeError(
+                f"Repository contains uncommitted changes.\n\n"
+                f"Changed files:\n{file_list}\n\n"
+                "ScopeWrite requires a clean working tree before task execution."
+            )
 
     if not _task_exists(project_root, task_id):
         raise RuntimeError(

@@ -42,7 +42,12 @@ def _ensure_safe_permission_mode(permission_mode: str) -> str:
     return permission_mode
 
 
-def cmd_run_task(task_id: str, adapter: str, permission_mode: str = "acceptEdits") -> None:
+def cmd_run_task(
+    task_id: str,
+    adapter: str,
+    permission_mode: str = "acceptEdits",
+    allow_dirty: bool = False,
+) -> None:
     """Execute a specific task using an agent adapter."""
     project_root = require_project_root()
     _require_approved_plan(project_root)
@@ -83,6 +88,7 @@ def cmd_run_task(task_id: str, adapter: str, permission_mode: str = "acceptEdits
             timeout_seconds=cfg.agent.run_timeout_seconds,
             transcript_max_bytes=cfg.agent.transcript_max_bytes,
             non_interactive=non_interactive,
+            allow_dirty=allow_dirty,
         )
     except RuntimeError as exc:
         c.error(str(exc))
@@ -97,7 +103,11 @@ def cmd_run_task(task_id: str, adapter: str, permission_mode: str = "acceptEdits
         raise typer.Exit(exit_code)
 
 
-def cmd_run_next(adapter: str, permission_mode: str = "acceptEdits") -> None:
+def cmd_run_next(
+    adapter: str,
+    permission_mode: str = "acceptEdits",
+    allow_dirty: bool = False,
+) -> None:
     """Execute the next pending task."""
     project_root = require_project_root()
     _require_approved_plan(project_root)
@@ -109,7 +119,7 @@ def cmd_run_next(adapter: str, permission_mode: str = "acceptEdits") -> None:
 
     console.print(f"[dim]Next task:[/dim] [bold]{task_id}[/bold]")
     console.print()
-    cmd_run_task(task_id, adapter, permission_mode)
+    cmd_run_task(task_id, adapter, permission_mode, allow_dirty=allow_dirty)
 
 
 def cmd_run_list() -> None:

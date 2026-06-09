@@ -70,6 +70,51 @@ def git_status_detailed(project_root: Path) -> GitStatusSummary:
     return summary
 
 
+def is_working_tree_clean(project_root: Path) -> bool:
+    """Return True when the working tree has no modified, staged, untracked, or deleted files."""
+    try:
+        result = subprocess.run(
+            ["git", "status", "--porcelain"],
+            cwd=str(project_root),
+            capture_output=True,
+            text=True,
+        )
+        if result.returncode != 0:
+            return False
+        return result.stdout.strip() == ""
+    except OSError:
+        return False
+
+
+def get_working_tree_changes(project_root: Path) -> list[str]:
+    """Return the file paths reported by git status --porcelain.
+
+    For renamed files the destination path is returned. Returns an empty list
+    on git command failure.
+    """
+    try:
+        result = subprocess.run(
+            ["git", "status", "--porcelain"],
+            cwd=str(project_root),
+            capture_output=True,
+            text=True,
+        )
+        if result.returncode != 0:
+            return []
+    except OSError:
+        return []
+
+    paths: list[str] = []
+    for line in result.stdout.splitlines():
+        if len(line) < 3:
+            continue
+        path = line[3:]
+        if " -> " in path:
+            path = path.split(" -> ")[-1]
+        paths.append(path)
+    return paths
+
+
 def git_status_short(project_root: Path) -> str:
     result = subprocess.run(
         ["git", "status", "--short"],

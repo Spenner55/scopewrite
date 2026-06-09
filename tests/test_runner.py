@@ -247,6 +247,11 @@ class TestListRuns:
 class TestRunTask:
     """Tests for run_task using bridge_enabled=True (default) via mocked run_agent_process."""
 
+    @pytest.fixture(autouse=True)
+    def clean_tree(self):
+        with patch("scopewrite.runner.is_working_tree_clean", return_value=True):
+            yield
+
     def _patch_run(self, chunks: list[str], returncode: int = 0):
         """Return a context manager that mocks run_agent_process."""
         return patch(
@@ -513,6 +518,11 @@ class TestClaudeApprovalDetector:
 
 class TestRunTaskApprovalBridge:
     """Integration tests for run_task with the approval bridge wired to run_agent_process."""
+
+    @pytest.fixture(autouse=True)
+    def clean_tree(self):
+        with patch("scopewrite.runner.is_working_tree_clean", return_value=True):
+            yield
 
     def _setup(self, tmp_path: Path) -> Path:
         return _setup_project(tmp_path)
@@ -824,6 +834,11 @@ class TestCodexApprovalDetector:
 class TestRunTaskCodexAdapter:
     """run_task dispatches to CodexAdapter when adapter_name='codex'."""
 
+    @pytest.fixture(autouse=True)
+    def clean_tree(self):
+        with patch("scopewrite.runner.is_working_tree_clean", return_value=True):
+            yield
+
     def _patch_run(self, chunks: list[str], returncode: int = 0):
         return patch(
             "scopewrite.runner.run_agent_process",
@@ -895,3 +910,135 @@ class TestRunTaskCodexAdapter:
         transcript = list(t_dir.glob("*.txt"))[0].read_text()
         assert "[approval requested]" in transcript
         assert "[approval approved]" in transcript
+
+
+# ---------------------------------------------------------------------------
+# Dirty working tree guard tests
+# ---------------------------------------------------------------------------
+
+class TestRunTaskDirtyTree:
+    """run_task must abort before any DB writes when the working tree is dirty."""
+
+    def test_raises_when_tree_is_dirty(self, tmp_path):
+        _setup_project(tmp_path)
+        with (
+            patch("scopewrite.runner.is_working_tree_clean", return_value=False),
+            patch("scopewrite.runner.get_working_tree_changes", return_value=["src/example.py", "README.md"]),
+        ):
+            with pytest.raises(RuntimeError, match="Repository contains uncommitted changes"):
+                run_task(tmp_path, "p1-t1")
+
+    def test_error_message_lists_changed_files(self, tmp_path):
+        _setup_project(tmp_path)
+        with (
+            patch("scopewrite.runner.is_working_tree_clean", return_value=False),
+            patch("scopewrite.runner.get_working_tree_changes", return_value=["src/foo.py", "tests/bar.py"]),
+        ):
+            with pytest.raises(RuntimeError) as exc_info:
+                run_task(tmp_path, "p1-t1")
+        msg = str(exc_info.value)
+        assert "- src/foo.py" in msg
+        assert "- tests/bar.py" in msg
+
+    def test_error_message_explains_requirement(self, tmp_path):
+        _setup_project(tmp_path)
+        with (
+            patch("scopewrite.runner.is_working_tree_clean", return_value=False),
+            patch("scopewrite.runner.get_working_tree_changes", return_value=["dirty.py"]),
+        ):
+            with pytest.raises(RuntimeError) as exc_info:
+                run_task(tmp_path, "p1-t1")
+        assert "ScopeWrite requires a clean working tree" in str(exc_info.value)
+
+    def test_no_db_run_recorded_when_dirty(self, tmp_path):
+        _setup_project(tmp_path)
+        with (
+            patch("scopewrite.runner.is_working_tree_clean", return_value=False),
+            patch("scopewrite.runner.get_working_tree_changes", return_value=["dirty.py"]),
+        ):
+            with pytest.raises(RuntimeError):
+                run_task(tmp_path, "p1-t1")
+        assert list_runs(tmp_path) == []
+
+    def test_task_status_unchanged_when_dirty(self, tmp_path):
+        _setup_project(tmp_path)
+        with (
+            patch("scopewrite.runner.is_working_tree_clean", return_value=False),
+            patch("scopewrite.runner.get_working_tree_changes", return_value=["dirty.py"]),
+        ):
+            with pytest.raises(RuntimeError):
+                run_task(tmp_path, "p1-t1")
+        from scopewrite.db.schema import connect
+        conn = connect(tmp_path)
+        row = conn.execute("SELECT status FROM tasks WHERE task_id = 'p1-t1'").fetchone()
+        conn.close()
+        assert row["status"] == "planned"
+
+    def test_clean_tree_allows_execution(self, tmp_path):
+        _setup_project(tmp_path)
+        with (
+            patch("scopewrite.runner.is_working_tree_clean", return_value=True),
+            patch("scopewrite.runner.ClaudeCodeAdapter.check_available", return_value=True),
+            patch("scopewrite.runner.run_agent_process", return_value=(0, [])),
+        ):
+            exit_code = run_task(tmp_path, "p1-t1")
+        assert exit_code == 0
+
+
+class TestRunTaskAllowDirty:
+    """run_task with allow_dirty=True skips the dirty-tree guard and prints a warning."""
+
+    def test_allow_dirty_bypasses_clean_tree_check(self, tmp_path):
+        _setup_project(tmp_path)
+        with (
+            patch("scopewrite.runner.is_working_tree_clean", return_value=False),
+            patch("scopewrite.runner.ClaudeCodeAdapter.check_available", return_value=True),
+            patch("scopewrite.runner.run_agent_process", return_value=(0, [])),
+        ):
+            exit_code = run_task(tmp_path, "p1-t1", allow_dirty=True)
+        assert exit_code == 0
+
+    def test_allow_dirty_prints_warning(self, tmp_path, capsys):
+        _setup_project(tmp_path)
+        with (
+            patch("scopewrite.runner.is_working_tree_clean", return_value=False),
+            patch("scopewrite.runner.ClaudeCodeAdapter.check_available", return_value=True),
+            patch("scopewrite.runner.run_agent_process", return_value=(0, [])),
+        ):
+            run_task(tmp_path, "p1-t1", allow_dirty=True)
+        out = capsys.readouterr().out
+        assert "WARNING" in out
+        assert "uncommitted changes" in out
+        assert "--allow-dirty" in out
+
+    def test_allow_dirty_does_not_call_get_changes(self, tmp_path):
+        _setup_project(tmp_path)
+        with (
+            patch("scopewrite.runner.is_working_tree_clean", return_value=False),
+            patch("scopewrite.runner.get_working_tree_changes") as mock_changes,
+            patch("scopewrite.runner.ClaudeCodeAdapter.check_available", return_value=True),
+            patch("scopewrite.runner.run_agent_process", return_value=(0, [])),
+        ):
+            run_task(tmp_path, "p1-t1", allow_dirty=True)
+        mock_changes.assert_not_called()
+
+    def test_allow_dirty_false_still_raises_on_dirty(self, tmp_path):
+        _setup_project(tmp_path)
+        with (
+            patch("scopewrite.runner.is_working_tree_clean", return_value=False),
+            patch("scopewrite.runner.get_working_tree_changes", return_value=["dirty.py"]),
+        ):
+            with pytest.raises(RuntimeError, match="Repository contains uncommitted changes"):
+                run_task(tmp_path, "p1-t1", allow_dirty=False)
+
+    def test_allow_dirty_records_run_in_db(self, tmp_path):
+        _setup_project(tmp_path)
+        with (
+            patch("scopewrite.runner.is_working_tree_clean", return_value=False),
+            patch("scopewrite.runner.ClaudeCodeAdapter.check_available", return_value=True),
+            patch("scopewrite.runner.run_agent_process", return_value=(0, [])),
+        ):
+            run_task(tmp_path, "p1-t1", allow_dirty=True)
+        runs = list_runs(tmp_path)
+        assert len(runs) == 1
+        assert runs[0]["status"] == "done"
