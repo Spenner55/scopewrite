@@ -27,7 +27,21 @@ from scopewrite.runner import (
     run_task,
     transcripts_dir,
 )
+from scopewrite.git_utils import BranchResult
 from scopewrite.state import STATE_DIR
+
+
+@pytest.fixture(autouse=True)
+def _stub_phase_branch():
+    """Stub phase-branch setup so run_task tests don't need a real git repo.
+
+    Branch behaviour itself is covered in tests/test_branching.py.
+    """
+    with patch(
+        "scopewrite.runner.ensure_phase_branch",
+        return_value=BranchResult(success=True, branch_name="feature/p1-foundation", reused=True),
+    ):
+        yield
 
 
 def _setup_project(tmp_path: Path) -> Path:

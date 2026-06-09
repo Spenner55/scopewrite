@@ -9,7 +9,7 @@ from unittest.mock import patch
 import pytest
 import yaml
 
-from scopewrite.db.schema import connect, db_transaction, init_db, migrate_db
+from scopewrite.db.schema import _CURRENT_VERSION, connect, db_transaction, init_db, migrate_db
 from scopewrite.planner import PlanPhase, PlanTask, save_plan
 from scopewrite.state import STATE_DIR
 
@@ -45,7 +45,7 @@ class TestSchemaVersion:
         row = conn.execute("SELECT version FROM schema_version").fetchone()
         conn.close()
         assert row is not None
-        assert int(row["version"]) == 2
+        assert int(row["version"]) == _CURRENT_VERSION
 
     def test_schema_version_not_incremented_on_re_init(self, tmp_path):
         (tmp_path / STATE_DIR).mkdir()
@@ -55,7 +55,7 @@ class TestSchemaVersion:
         rows = conn.execute("SELECT version FROM schema_version").fetchall()
         conn.close()
         assert len(rows) == 1
-        assert int(rows[0]["version"]) == 2
+        assert int(rows[0]["version"]) == _CURRENT_VERSION
 
 
 # ── migrate_db ────────────────────────────────────────────────────────────────
@@ -113,7 +113,7 @@ class TestMigrateDb:
         conn = connect(tmp_path)
         row = conn.execute("SELECT version FROM schema_version").fetchone()
         conn.close()
-        assert int(row["version"]) == 2
+        assert int(row["version"]) == _CURRENT_VERSION
 
     def test_migrate_preserves_existing_data(self, tmp_path):
         self._create_v1_db(tmp_path)
@@ -136,7 +136,7 @@ class TestMigrateDb:
         conn = connect(tmp_path)
         row = conn.execute("SELECT version FROM schema_version").fetchone()
         conn.close()
-        assert int(row["version"]) == 2
+        assert int(row["version"]) == _CURRENT_VERSION
 
 
 # ── CHECK constraints ──────────────────────────────────────────────────────────

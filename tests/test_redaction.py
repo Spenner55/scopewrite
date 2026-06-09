@@ -189,7 +189,14 @@ def _setup_project(tmp_path: Path) -> Path:
 class TestTranscriptRedaction:
     @pytest.fixture(autouse=True)
     def clean_tree(self):
-        with patch("scopewrite.runner.is_working_tree_clean", return_value=True):
+        from scopewrite.git_utils import BranchResult
+        with (
+            patch("scopewrite.runner.is_working_tree_clean", return_value=True),
+            patch(
+                "scopewrite.runner.ensure_phase_branch",
+                return_value=BranchResult(success=True, branch_name="feature/p1-foundation", reused=True),
+            ),
+        ):
             yield
 
     def test_api_key_in_output_is_redacted_in_transcript(self, tmp_path):

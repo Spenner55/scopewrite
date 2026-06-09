@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import urllib.error
 import urllib.request
@@ -113,6 +114,174 @@ def get_working_tree_changes(project_root: Path) -> list[str]:
             path = path.split(" -> ")[-1]
         paths.append(path)
     return paths
+
+
+# Total branch name length cap. Long phase titles are truncated at a safe
+# boundary so the generated name stays usable as a git ref.
+_MAX_BRANCH_NAME_LENGTH = 60
+
+
+def _slugify(text: str) -> str:
+    """Lowercase, hyphenate whitespace/underscores, and drop special characters."""
+    slug = text.lower()
+    slug = re.sub(r"[\s_]+", "-", slug)
+    slug = re.sub(r"[^a-z0-9-]", "", slug)
+    slug = re.sub(r"-{2,}", "-", slug)
+    return slug.strip("-")
+
+
+def generate_phase_branch_name(
+    phase_id: str,
+    phase_title: str,
+    prefix: str = "feature",
+    max_length: int = _MAX_BRANCH_NAME_LENGTH,
+) -> str:
+    """Build a deterministic branch name like 'feature/phase-001-auth-foundation'."""
+    parts = [p for p in (_slugify(phase_id), _slugify(phase_title)) if p]
+    name = f"{prefix}/{'-'.join(parts)}"
+    if len(name) > max_length:
+        name = name[:max_length].rstrip("-")
+    return name
+
+
+@dataclass
+class BranchResult:
+    success: bool
+    branch_name: str
+    created: bool = False
+    reused: bool = False
+    error: str = ""
+
+
+def get_current_branch(project_root: Path) -> Optional[str]:
+    """Return the current branch name, or None on detached HEAD or git failure."""
+    try:
+        result = subprocess.run(
+            ["git", "symbolic-ref", "--short", "HEAD"],
+            cwd=str(project_root),
+            capture_output=True,
+            text=True,
+        )
+    except OSError:
+        return None
+    if result.returncode != 0:
+        return None
+    return result.stdout.strip() or None
+
+
+def branch_exists(project_root: Path, branch_name: str) -> bool:
+    try:
+        result = subprocess.run(
+            ["git", "rev-parse", "--verify", "--quiet", f"refs/heads/{branch_name}"],
+            cwd=str(project_root),
+            capture_output=True,
+            text=True,
+        )
+    except OSError:
+        return False
+    return result.returncode == 0
+
+
+def create_branch(project_root: Path, branch_name: str) -> BranchResult:
+    """Create and check out a new branch. Never raises; failures land in BranchResult.error."""
+    try:
+        if branch_exists(project_root, branch_name):
+            return BranchResult(
+                success=False,
+                branch_name=branch_name,
+                error=f"Branch '{branch_name}' already exists.",
+            )
+        result = subprocess.run(
+            ["git", "checkout", "-b", branch_name],
+            cwd=str(project_root),
+            capture_output=True,
+            text=True,
+        )
+    except OSError as exc:
+        return BranchResult(success=False, branch_name=branch_name, error=str(exc))
+    if result.returncode != 0:
+        return BranchResult(
+            success=False,
+            branch_name=branch_name,
+            error=result.stderr.strip() or f"git checkout -b {branch_name} failed.",
+        )
+    return BranchResult(success=True, branch_name=branch_name, created=True)
+
+
+def checkout_branch(project_root: Path, branch_name: str) -> BranchResult:
+    """Check out an existing branch."""
+    try:
+        result = subprocess.run(
+            ["git", "checkout", branch_name],
+            cwd=str(project_root),
+            capture_output=True,
+            text=True,
+        )
+    except OSError as exc:
+        return BranchResult(success=False, branch_name=branch_name, error=str(exc))
+    if result.returncode != 0:
+        return BranchResult(
+            success=False,
+            branch_name=branch_name,
+            error=result.stderr.strip() or f"git checkout {branch_name} failed.",
+        )
+    return BranchResult(success=True, branch_name=branch_name)
+
+
+def get_phase_branch(project_root: Path, phase_id: str) -> Optional[str]:
+    """Return the branch name persisted for a phase, or None."""
+    conn = connect(project_root)
+    row = conn.execute(
+        "SELECT branch_name FROM phases WHERE phase_id = ?", (phase_id,)
+    ).fetchone()
+    conn.close()
+    return row["branch_name"] if row else None
+
+
+def set_phase_branch(project_root: Path, phase_id: str, branch_name: str) -> None:
+    """Persist the branch name for a phase."""
+    conn = connect(project_root)
+    conn.execute(
+        "UPDATE phases SET branch_name = ? WHERE phase_id = ?",
+        (branch_name, phase_id),
+    )
+    conn.commit()
+    conn.close()
+
+
+def get_phase_title(project_root: Path, phase_id: str) -> Optional[str]:
+    conn = connect(project_root)
+    row = conn.execute(
+        "SELECT title FROM phases WHERE phase_id = ?", (phase_id,)
+    ).fetchone()
+    conn.close()
+    return row["title"] if row else None
+
+
+def ensure_phase_branch(project_root: Path, phase_id: str) -> BranchResult:
+    """Make sure the phase's branch exists and is checked out.
+
+    First task in a phase: generate the name, create the branch, persist it.
+    Subsequent tasks: reuse the persisted branch (checking it out if needed).
+    """
+    recorded = get_phase_branch(project_root, phase_id)
+    if recorded:
+        if get_current_branch(project_root) == recorded:
+            return BranchResult(success=True, branch_name=recorded, reused=True)
+        if branch_exists(project_root, recorded):
+            result = checkout_branch(project_root, recorded)
+            if result.success:
+                result.reused = True
+            return result
+        # The recorded branch was deleted out-of-band — recreate it.
+        return create_branch(project_root, recorded)
+
+    title = get_phase_title(project_root, phase_id) or phase_id
+    branch_name = generate_phase_branch_name(phase_id, title)
+    result = create_branch(project_root, branch_name)
+    if result.success:
+        set_phase_branch(project_root, phase_id, branch_name)
+    return result
 
 
 def git_status_short(project_root: Path) -> str:

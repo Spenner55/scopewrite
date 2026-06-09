@@ -19,7 +19,11 @@ from scopewrite.agent_process import (
     run_agent_process,
 )
 from scopewrite.db.schema import connect, db_transaction
-from scopewrite.git_utils import get_working_tree_changes, is_working_tree_clean
+from scopewrite.git_utils import (
+    ensure_phase_branch,
+    get_working_tree_changes,
+    is_working_tree_clean,
+)
 from scopewrite.prompt_gen import list_generated_prompts, load_task_prompt
 from scopewrite.redaction import redact, truncate_transcript
 from scopewrite.state import STATE_DIR
@@ -334,6 +338,18 @@ def run_task(
             f"Agent '{adapter_name}' not found.\n"
             "Install Claude Code CLI: npm i -g @anthropic-ai/claude-code"
         )
+
+    branch = ensure_phase_branch(project_root, phase_id)
+    if not branch.success:
+        raise RuntimeError(
+            f"Could not prepare a branch for phase '{phase_id}'.\n"
+            f"Branch: {branch.branch_name}\n"
+            f"Reason: {branch.error}\n"
+            "Resolve the git issue and re-run the task."
+        )
+    verb = "Created" if branch.created else "Reusing"
+    sys.stdout.write(f"{verb} phase branch: {branch.branch_name}\n\n")
+    sys.stdout.flush()
 
     t_dir = transcripts_dir(project_root) / task_id
     t_dir.mkdir(parents=True, exist_ok=True)
