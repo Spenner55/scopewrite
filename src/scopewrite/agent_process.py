@@ -194,6 +194,69 @@ class ClaudeApprovalDetector:
         return "y\n", "n\n"
 
 
+# ---------------------------------------------------------------------------
+# CodexApprovalDetector
+# ---------------------------------------------------------------------------
+
+_CODEX_APPROVAL_TEXT_RE = re.compile(
+    r"\bcodex\s+(?:wants|is\s+going)\s+to\b"
+    r"|\bApprove\s+(?:command|running)\b"
+    r"|\bRun\s+command\?",
+    re.IGNORECASE | re.DOTALL,
+)
+_CODEX_CHOICE_RE = re.compile(
+    r"\[y/N\]|\[Y/n\]|\[yes/no\]"
+    r"|\bApprove\b.*\bDeny\b"
+    r"|\(y/n\)",
+    re.IGNORECASE,
+)
+
+
+class CodexApprovalDetector:
+    """Detects Codex command-approval prompts from text output and structured events."""
+
+    agent = "codex"
+
+    _PERMISSION_EVENT_TYPES: frozenset[str] = frozenset({"exec_approval", "command_approval"})
+
+    def inspect_output(self, chunk: str) -> ApprovalRequest | None:
+        if not _CODEX_APPROVAL_TEXT_RE.search(chunk):
+            return None
+        if not _CODEX_CHOICE_RE.search(chunk):
+            return None
+
+        command = _extract_command_from_chunk(chunk)
+        risk = _classify_risk(command)
+
+        return ApprovalRequest(
+            agent="codex",
+            prompt_text=chunk.strip(),
+            command=command,
+            cwd=None,
+            risk=risk,
+            approve_response="y\n",
+            deny_response="n\n",
+        )
+
+    def inspect_event(self, event: dict[str, Any]) -> ApprovalRequest | None:
+        if event.get("type") not in self._PERMISSION_EVENT_TYPES:
+            return None
+
+        command = event.get("command") or (event.get("exec") or {}).get("command")
+        cwd = event.get("cwd")
+        risk = _classify_risk(command)
+
+        return ApprovalRequest(
+            agent="codex",
+            prompt_text=str(event),
+            command=command,
+            cwd=cwd,
+            risk=risk,
+            approve_response="y\n",
+            deny_response="n\n",
+        )
+
+
 def _stdout_reader(proc: subprocess.Popen[bytes], chunk_queue: queue.Queue[bytes | None]) -> None:
     """Background thread: read stdout in available chunks, push to queue."""
     assert proc.stdout is not None

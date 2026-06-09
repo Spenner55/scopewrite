@@ -13,6 +13,7 @@ from scopewrite.agent_process import (
     ApprovalRequest,
     ApprovalTimeoutError,
     ClaudeApprovalDetector,
+    CodexApprovalDetector,
     RunTimeoutError,
     run_agent_process,
 )
@@ -57,6 +58,29 @@ class ClaudeCodeAdapter:
             cmd += ["--model", self.model]
         cmd.append(prompt)
         return cmd
+
+
+class CodexAdapter:
+    name = "codex"
+
+    def __init__(self, cmd: str = "codex") -> None:
+        self.cmd = cmd
+
+    def check_available(self) -> bool:
+        try:
+            result = subprocess.run(
+                [self.cmd, "--version"],
+                capture_output=True,
+                timeout=10,
+            )
+            return result.returncode == 0
+        except (FileNotFoundError, subprocess.TimeoutExpired):
+            return False
+
+    def build_command(self, prompt: str, cwd: Path, permission_mode: str = "acceptEdits") -> list[str]:
+        # Use --approval-policy=on-failure to request approval before executing commands
+        # without defaulting to full-auto mode.
+        return [self.cmd, "--approval-policy", "on-failure", "--quiet", prompt]
 
 
 def _summarize_tool_input(input_dict: dict[str, Any]) -> str:
@@ -136,18 +160,21 @@ def _process_chunks(
                     transcript_lines.append(redact(f"[tool] {name}({summary})\n"))
 
 
-VALID_ADAPTERS = frozenset({"claude-code"})
+VALID_ADAPTERS = frozenset({"claude-code", "codex"})
 
 
 def _get_adapter(
     adapter_name: str,
     cmd: str = "claude",
     model: Optional[str] = None,
+    codex_cmd: str = "codex",
 ) -> AgentAdapter:
     if adapter_name not in VALID_ADAPTERS:
         raise RuntimeError(
             f"Unknown agent adapter '{adapter_name}'. Available: {', '.join(sorted(VALID_ADAPTERS))}"
         )
+    if adapter_name == "codex":
+        return CodexAdapter(cmd=codex_cmd)
     return ClaudeCodeAdapter(cmd=cmd, model=model)
 
 
@@ -247,6 +274,7 @@ def run_task(
     adapter_name: str = "claude-code",
     permission_mode: str = "acceptEdits",
     claude_code_cmd: str = "claude",
+    codex_cmd: str = "codex",
     model: Optional[str] = None,
     timeout_seconds: Optional[int] = None,
     transcript_max_bytes: int = 5_000_000,
@@ -280,7 +308,7 @@ def run_task(
     if prompt is None:
         raise RuntimeError(f"Prompt file missing: {prompt_path}")
 
-    adapter = _get_adapter(adapter_name, cmd=claude_code_cmd, model=model)
+    adapter = _get_adapter(adapter_name, cmd=claude_code_cmd, model=model, codex_cmd=codex_cmd)
     if not adapter.check_available():
         raise RuntimeError(
             f"Agent '{adapter_name}' not found.\n"
@@ -298,7 +326,12 @@ def run_task(
     transcript_lines: list[str] = []
 
     if bridge_enabled:
-        detectors = [ClaudeApprovalDetector()] if adapter_name == "claude-code" else []
+        if adapter_name == "claude-code":
+            detectors = [ClaudeApprovalDetector()]
+        elif adapter_name == "codex":
+            detectors = [CodexApprovalDetector()]
+        else:
+            detectors = []
         cb = approval_callback or _console_approval_prompt
 
         try:

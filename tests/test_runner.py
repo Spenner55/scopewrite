@@ -15,6 +15,7 @@ from scopewrite.prompt_gen import save_task_prompt
 from scopewrite.runner import (
     VALID_PERMISSION_MODES,
     ClaudeCodeAdapter,
+    CodexAdapter,
     _console_approval_prompt,
     _get_adapter,
     _record_run_finish,
@@ -704,3 +705,193 @@ class TestConsoleApprovalPrompt:
         _console_approval_prompt(self._req(cwd=None))
         out = capsys.readouterr().out
         assert "Working directory" not in out
+
+
+# ---------------------------------------------------------------------------
+# CodexAdapter tests
+# ---------------------------------------------------------------------------
+
+class TestCodexAdapter:
+    def test_name(self):
+        assert CodexAdapter().name == "codex"
+
+    def test_build_command_includes_prompt(self):
+        adapter = CodexAdapter()
+        cmd = adapter.build_command("do the thing", Path("/tmp/proj"))
+        assert cmd[0] == "codex"
+        assert "do the thing" in cmd
+
+    def test_build_command_includes_approval_policy(self):
+        adapter = CodexAdapter()
+        cmd = adapter.build_command("prompt", Path("/tmp"))
+        assert "--approval-policy" in cmd
+        assert "on-failure" in cmd
+
+    def test_build_command_no_full_auto(self):
+        adapter = CodexAdapter()
+        cmd = adapter.build_command("prompt", Path("/tmp"))
+        assert "--full-auto" not in cmd
+
+    def test_build_command_custom_cmd(self):
+        adapter = CodexAdapter(cmd="/opt/codex")
+        cmd = adapter.build_command("prompt", Path("/tmp"))
+        assert cmd[0] == "/opt/codex"
+
+    def test_check_available_true(self):
+        adapter = CodexAdapter()
+        with patch("subprocess.run", return_value=MagicMock(returncode=0)):
+            assert adapter.check_available() is True
+
+    def test_check_available_false_nonzero(self):
+        adapter = CodexAdapter()
+        with patch("subprocess.run", return_value=MagicMock(returncode=1)):
+            assert adapter.check_available() is False
+
+    def test_check_available_false_not_found(self):
+        adapter = CodexAdapter()
+        with patch("subprocess.run", side_effect=FileNotFoundError):
+            assert adapter.check_available() is False
+
+
+class TestGetAdapterCodex:
+    def test_returns_codex_adapter(self):
+        adapter = _get_adapter("codex")
+        assert adapter.name == "codex"
+        assert isinstance(adapter, CodexAdapter)
+
+    def test_codex_cmd_threaded_through(self):
+        adapter = _get_adapter("codex", codex_cmd="/usr/local/bin/codex")
+        assert isinstance(adapter, CodexAdapter)
+        assert adapter.cmd == "/usr/local/bin/codex"
+
+    def test_codex_in_valid_adapters(self):
+        from scopewrite.runner import VALID_ADAPTERS
+        assert "codex" in VALID_ADAPTERS
+
+
+class TestCodexApprovalDetector:
+    def _det(self):
+        from scopewrite.agent_process import CodexApprovalDetector
+        return CodexApprovalDetector()
+
+    def test_inspect_event_exec_approval(self):
+        det = self._det()
+        event = {"type": "exec_approval", "command": "npm test", "cwd": "/tmp/proj"}
+        req = det.inspect_event(event)
+        assert req is not None
+        assert req.agent == "codex"
+        assert req.command == "npm test"
+        assert req.cwd == "/tmp/proj"
+
+    def test_inspect_event_command_approval(self):
+        det = self._det()
+        event = {"type": "command_approval", "command": "rm -rf /tmp/x"}
+        req = det.inspect_event(event)
+        assert req is not None
+        assert req.command == "rm -rf /tmp/x"
+        assert req.risk == "elevated"
+
+    def test_inspect_event_unrelated_type_returns_none(self):
+        det = self._det()
+        assert det.inspect_event({"type": "assistant", "message": {}}) is None
+        assert det.inspect_event({"type": "result"}) is None
+
+    def test_inspect_event_approve_response_is_y(self):
+        det = self._det()
+        req = det.inspect_event({"type": "exec_approval", "command": "echo hi"})
+        assert req is not None
+        assert req.approve_response == "y\n"
+        assert req.deny_response == "n\n"
+
+    def test_inspect_output_matches_codex_approval_prompt(self):
+        det = self._det()
+        chunk = "Codex wants to run a command.\n  pip install requests\nApprove? [y/N] "
+        req = det.inspect_output(chunk)
+        assert req is not None
+        assert req.agent == "codex"
+
+    def test_inspect_output_ignores_plain_text(self):
+        det = self._det()
+        assert det.inspect_output("I'll set up the project structure.\n") is None
+        assert det.inspect_output("Here is the updated config:\n") is None
+
+    def test_inspect_output_requires_both_approval_and_choice(self):
+        det = self._det()
+        assert det.inspect_output("Codex wants to run a command.\n") is None
+        assert det.inspect_output("Approve? [y/N]\n") is None
+
+
+class TestRunTaskCodexAdapter:
+    """run_task dispatches to CodexAdapter when adapter_name='codex'."""
+
+    def _patch_run(self, chunks: list[str], returncode: int = 0):
+        return patch(
+            "scopewrite.runner.run_agent_process",
+            return_value=(returncode, chunks),
+        )
+
+    def test_run_task_codex_success(self, tmp_path):
+        _setup_project(tmp_path)
+
+        with (
+            patch("scopewrite.runner.CodexAdapter.check_available", return_value=True),
+            self._patch_run(["output\n"], returncode=0),
+        ):
+            exit_code = run_task(tmp_path, "p1-t1", adapter_name="codex")
+
+        assert exit_code == 0
+        runs = list_runs(tmp_path)
+        assert runs[0]["status"] == "done"
+        assert runs[0]["agent"] == "codex"
+
+    def test_run_task_codex_not_available(self, tmp_path):
+        _setup_project(tmp_path)
+        with patch("scopewrite.runner.CodexAdapter.check_available", return_value=False):
+            with pytest.raises(RuntimeError, match="not found"):
+                run_task(tmp_path, "p1-t1", adapter_name="codex")
+
+    def test_run_task_codex_uses_configured_cmd(self, tmp_path):
+        _setup_project(tmp_path)
+
+        with (
+            patch("scopewrite.runner.CodexAdapter.check_available", return_value=True),
+            patch("scopewrite.runner.run_agent_process", return_value=(0, [])) as mock_rap,
+        ):
+            run_task(tmp_path, "p1-t1", adapter_name="codex", codex_cmd="/opt/codex")
+
+        called_cmd = mock_rap.call_args[0][0]
+        assert called_cmd[0] == "/opt/codex"
+
+    def test_codex_detector_passed_for_codex_adapter(self, tmp_path):
+        from scopewrite.agent_process import CodexApprovalDetector
+        _setup_project(tmp_path)
+
+        with (
+            patch("scopewrite.runner.CodexAdapter.check_available", return_value=True),
+            patch("scopewrite.runner.run_agent_process", return_value=(0, [])) as mock_rap,
+        ):
+            run_task(tmp_path, "p1-t1", adapter_name="codex")
+
+        detectors = mock_rap.call_args[0][2]
+        assert len(detectors) == 1
+        assert isinstance(detectors[0], CodexApprovalDetector)
+
+    def test_codex_mocked_approval_prompt_through_bridge(self, tmp_path):
+        """Codex adapter passes approval audit lines through the bridge transcript."""
+        _setup_project(tmp_path)
+        chunks = [
+            '[approval requested] agent=codex risk=normal command="npm test"\n',
+            '[approval approved] command="npm test"\n',
+        ]
+
+        with (
+            patch("scopewrite.runner.CodexAdapter.check_available", return_value=True),
+            self._patch_run(chunks, returncode=0),
+        ):
+            exit_code = run_task(tmp_path, "p1-t1", adapter_name="codex")
+
+        assert exit_code == 0
+        t_dir = transcripts_dir(tmp_path) / "p1-t1"
+        transcript = list(t_dir.glob("*.txt"))[0].read_text()
+        assert "[approval requested]" in transcript
+        assert "[approval approved]" in transcript
