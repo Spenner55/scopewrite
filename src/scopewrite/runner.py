@@ -166,7 +166,32 @@ def _process_chunks(
                     transcript_lines.append(redact(f"[tool] {name}({summary})\n"))
 
 
-VALID_ADAPTERS = frozenset({"claude-code", "codex"})
+class FakeAdapter:
+    """Deterministic no-op adapter for demos and tests. Always available, always exits 0."""
+
+    name = "fake"
+
+    def check_available(self) -> bool:
+        return True
+
+    def build_command(self, prompt: str, cwd: Path, permission_mode: str = "acceptEdits") -> list[str]:
+        return []
+
+
+class ManualAdapter:
+    """Prompt-export adapter. Writes the prompt to a local file instead of running an agent."""
+
+    name = "manual"
+
+    def check_available(self) -> bool:
+        return True
+
+    def build_command(self, prompt: str, cwd: Path, permission_mode: str = "acceptEdits") -> list[str]:
+        return []
+
+
+VALID_ADAPTERS = frozenset({"claude-code", "codex", "fake", "manual"})
+SYNTHETIC_ADAPTERS = frozenset({"fake", "manual"})
 
 
 def _get_adapter(
@@ -181,7 +206,63 @@ def _get_adapter(
         )
     if adapter_name == "codex":
         return CodexAdapter(cmd=codex_cmd)
+    if adapter_name == "fake":
+        return FakeAdapter()
+    if adapter_name == "manual":
+        return ManualAdapter()
     return ClaudeCodeAdapter(cmd=cmd, model=model)
+
+
+def _run_fake_adapter(
+    project_root: Path,
+    task_id: str,
+    prompt: str,
+    transcript_path: Path,
+    run_id: int,
+) -> int:
+    """Produce a deterministic fake transcript and record success."""
+    lines = [
+        "[fake] Starting task execution (fake adapter — no real agent invoked)\n",
+        f"[fake] Task: {task_id}\n",
+        "[fake-tool] read_file(path='src/')\n",
+        "[fake-tool] edit_file(path='src/example.py')\n",
+        "[fake] Task completed successfully (fake execution — no files were changed).\n",
+    ]
+    for line in lines:
+        sys.stdout.write(line)
+    sys.stdout.flush()
+    content = "".join(lines)
+    transcript_path.write_text(content, encoding="utf-8")
+    _finish_task_run(project_root, run_id, task_id, 0)
+    return 0
+
+
+def _run_manual_adapter(
+    project_root: Path,
+    task_id: str,
+    prompt: str,
+    transcript_path: Path,
+    run_id: int,
+) -> int:
+    """Export the prompt to a local file and record a placeholder transcript."""
+    from scopewrite.state import STATE_DIR as _STATE_DIR
+
+    exports_dir = project_root / _STATE_DIR / "manual-exports"
+    exports_dir.mkdir(parents=True, exist_ok=True)
+    ts = transcript_path.stem
+    export_path = exports_dir / f"{task_id}-{ts}.txt"
+    export_path.write_text(prompt, encoding="utf-8")
+
+    placeholder = (
+        f"[manual] Prompt exported to: {export_path}\n"
+        "[manual] Run the agent manually using the exported prompt file, "
+        "then record results.\n"
+    )
+    sys.stdout.write(placeholder)
+    sys.stdout.flush()
+    transcript_path.write_text(placeholder, encoding="utf-8")
+    _finish_task_run(project_root, run_id, task_id, 0)
+    return 0
 
 
 def _task_exists(project_root: Path, task_id: str) -> bool:
@@ -336,11 +417,14 @@ def run_task(
         raise RuntimeError(f"Prompt file missing: {prompt_path}")
 
     adapter = _get_adapter(adapter_name, cmd=claude_code_cmd, model=model, codex_cmd=codex_cmd)
-    if not adapter.check_available():
-        raise RuntimeError(
-            f"Agent '{adapter_name}' not found.\n"
-            "Install Claude Code CLI: npm i -g @anthropic-ai/claude-code"
+    if adapter_name not in SYNTHETIC_ADAPTERS and not adapter.check_available():
+        sys.stdout.write(
+            f"\nWARNING: Agent '{adapter_name}' not found. Falling back to manual prompt export.\n"
+            "Install the agent or use --adapter fake for offline demos.\n\n"
         )
+        sys.stdout.flush()
+        adapter_name = "manual"
+        adapter = ManualAdapter()
 
     branch = ensure_phase_branch(
         project_root,
@@ -366,6 +450,11 @@ def run_task(
     transcript_path = t_dir / f"{ts}.txt"
 
     run_id = _begin_task_run(project_root, task_id, adapter.name, str(transcript_path))
+
+    if adapter_name == "fake":
+        return _run_fake_adapter(project_root, task_id, prompt, transcript_path, run_id)
+    if adapter_name == "manual":
+        return _run_manual_adapter(project_root, task_id, prompt, transcript_path, run_id)
 
     cmd = adapter.build_command(prompt, project_root, permission_mode)
     transcript_lines: list[str] = []

@@ -331,11 +331,14 @@ class TestRunTask:
         with pytest.raises(RuntimeError, match="No prompt found"):
             run_task(tmp_path, "p1-t1")
 
-    def test_run_task_adapter_not_available(self, tmp_path):
+    def test_run_task_adapter_not_available_falls_back_to_manual(self, tmp_path):
         _setup_project(tmp_path)
         with patch("scopewrite.runner.ClaudeCodeAdapter.check_available", return_value=False):
-            with pytest.raises(RuntimeError, match="not found"):
-                run_task(tmp_path, "p1-t1")
+            exit_code = run_task(tmp_path, "p1-t1")
+        assert exit_code == 0
+        exports = list((tmp_path / ".scopewrite" / "manual-exports").glob("p1-t1-*.txt"))
+        assert len(exports) == 1
+        assert exports[0].read_text(encoding="utf-8")  # prompt was written
 
     def test_run_task_unknown_adapter(self, tmp_path):
         _setup_project(tmp_path)
@@ -873,11 +876,13 @@ class TestRunTaskCodexAdapter:
         assert runs[0]["status"] == "done"
         assert runs[0]["agent"] == "codex"
 
-    def test_run_task_codex_not_available(self, tmp_path):
+    def test_run_task_codex_not_available_falls_back_to_manual(self, tmp_path):
         _setup_project(tmp_path)
         with patch("scopewrite.runner.CodexAdapter.check_available", return_value=False):
-            with pytest.raises(RuntimeError, match="not found"):
-                run_task(tmp_path, "p1-t1", adapter_name="codex")
+            exit_code = run_task(tmp_path, "p1-t1", adapter_name="codex")
+        assert exit_code == 0
+        exports = list((tmp_path / ".scopewrite" / "manual-exports").glob("p1-t1-*.txt"))
+        assert len(exports) == 1
 
     def test_run_task_codex_uses_configured_cmd(self, tmp_path):
         _setup_project(tmp_path)

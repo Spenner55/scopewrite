@@ -12,7 +12,7 @@ from scopewrite.commands._helpers import require_project_root
 from scopewrite.config import load_config
 from scopewrite.console import console
 from scopewrite.planner import is_plan_approved
-from scopewrite.runner import find_next_task, list_runs, run_task
+from scopewrite.runner import VALID_ADAPTERS, find_next_task, list_runs, run_task
 
 
 def _require_approved_plan(project_root: Path) -> None:
@@ -49,6 +49,13 @@ def cmd_run_task(
     allow_dirty: bool = False,
 ) -> None:
     """Execute a specific task using an agent adapter."""
+    if adapter not in VALID_ADAPTERS:
+        c.error(
+            f"Unknown adapter '{adapter}'. "
+            f"Available: {', '.join(sorted(VALID_ADAPTERS))}"
+        )
+        raise typer.Exit(1)
+
     project_root = require_project_root()
     _require_approved_plan(project_root)
     cfg = load_config(project_root)
@@ -60,6 +67,10 @@ def cmd_run_task(
 
     c.rule(f"Running Task: {task_id}")
     console.print(f"  [dim]Agent:[/dim] {adapter}")
+    if adapter == "fake":
+        console.print("  [dim yellow]Mode:[/dim yellow] [yellow]fake — deterministic demo, no files changed[/yellow]")
+    elif adapter == "manual":
+        console.print("  [dim yellow]Mode:[/dim yellow] [yellow]manual — prompt exported for offline execution[/yellow]")
     console.print(f"  [dim]Permission mode:[/dim] {permission_mode}")
     if cfg.agent.run_timeout_seconds is not None:
         console.print(f"  [dim]Timeout:[/dim] {cfg.agent.run_timeout_seconds}s")
@@ -99,8 +110,15 @@ def cmd_run_task(
 
     console.print()
     if exit_code == 0:
-        c.success(f"Task {task_id} completed successfully.")
-        c.muted("Next: sw run next  or  sw run list")
+        if adapter == "manual":
+            c.success(f"Task {task_id} prompt exported.")
+            c.muted("Run the agent manually using the exported file, then validate.")
+        elif adapter == "fake":
+            c.success(f"Task {task_id} fake run complete.")
+            c.muted("Next: sw validate  or  sw audit")
+        else:
+            c.success(f"Task {task_id} completed successfully.")
+            c.muted("Next: sw run next  or  sw run list")
     else:
         c.error(f"Task {task_id} exited with code {exit_code}.")
         raise typer.Exit(exit_code)
