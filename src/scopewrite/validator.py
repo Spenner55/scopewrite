@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from scopewrite.db.schema import connect
+from scopewrite.permission_policy import CommandBlockedError, check_command
 from scopewrite.redaction import redact
 
 _TRUNCATION_MARKER = "\n[OUTPUT TRUNCATED: exceeded {limit} bytes]"
@@ -22,8 +23,26 @@ def validate_task(
     timeout_seconds: int = 60,
     max_output_bytes: int = 1_000_000,
     shell: bool = False,
+    enforce_policy: bool = True,
 ) -> int:
-    """Run cmd in project_root, stream output, record result. Returns exit code."""
+    """Run cmd in project_root, stream output, record result. Returns exit code.
+
+    Raises CommandBlockedError before execution if cmd matches a BLOCK rule.
+    Commands matching an ASK rule emit a warning but proceed.
+    Pass enforce_policy=False to skip policy checks (tests, trusted internal callers).
+    """
+    if enforce_policy:
+        decision = check_command(cmd)
+        if decision.verdict == "block":
+            _record_validation(project_root, task_id, cmd, 1, f"BLOCKED: {decision.reason}")
+            raise CommandBlockedError(decision)
+        if decision.verdict == "ask":
+            sys.stdout.write(
+                f"[permission-policy] WARNING: {decision.reason} — proceeding because "
+                f"command was explicitly supplied by the user.\n"
+            )
+            sys.stdout.flush()
+
     args: str | list[str] = cmd if shell else shlex.split(cmd)
     try:
         proc = subprocess.Popen(
