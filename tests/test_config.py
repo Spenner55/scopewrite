@@ -6,7 +6,7 @@ import tempfile
 import pytest
 from pydantic import ValidationError
 
-from scopewrite.config import load_config, AgentConfig, ScopeWriteConfig
+from scopewrite.config import load_config, write_project_config, AgentConfig, ScopeWriteConfig
 
 
 def test_default_config():
@@ -16,6 +16,47 @@ def test_default_config():
     assert cfg.safety.require_commit_approval is True
     assert cfg.safety.require_blueprint_approval is True
     assert cfg.safety.require_task_approval is True
+
+
+def test_safety_mvp_defaults():
+    cfg = ScopeWriteConfig()
+    assert cfg.safety.auto_commit is False
+    assert cfg.safety.auto_push is False
+    assert cfg.safety.prompt_review_required is True
+    assert cfg.safety.audit_before_commit_required is True
+
+
+def test_write_project_config_creates_file(tmp_path):
+    (tmp_path / ".scopewrite").mkdir()
+    write_project_config(tmp_path)
+    config_file = tmp_path / ".scopewrite" / "config.yml"
+    assert config_file.exists()
+    content = config_file.read_text()
+    assert "auto_commit: false" in content
+    assert "auto_push: false" in content
+    assert "prompt_review_required: true" in content
+    assert "audit_before_commit_required: true" in content
+
+
+def test_write_project_config_does_not_overwrite(tmp_path):
+    (tmp_path / ".scopewrite").mkdir()
+    config_file = tmp_path / ".scopewrite" / "config.yml"
+    config_file.write_text("# custom\n")
+    write_project_config(tmp_path)
+    assert config_file.read_text() == "# custom\n"
+
+
+def test_written_project_config_is_loadable(tmp_path):
+    (tmp_path / ".scopewrite").mkdir()
+    write_project_config(tmp_path)
+    cfg = load_config(tmp_path)
+    assert cfg.safety.auto_commit is False
+    assert cfg.safety.auto_push is False
+    assert cfg.safety.prompt_review_required is True
+    assert cfg.safety.audit_before_commit_required is True
+    assert cfg.safety.require_blueprint_approval is True
+    assert cfg.safety.require_task_approval is True
+    assert cfg.safety.require_commit_approval is True
 
 
 def test_project_override(tmp_path):

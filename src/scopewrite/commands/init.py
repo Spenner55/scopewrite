@@ -8,7 +8,7 @@ from pathlib import Path
 import typer
 
 from scopewrite import console as c
-from scopewrite.config import load_config
+from scopewrite.config import load_config, write_project_config
 from scopewrite.state import ProjectProfile, init_project_state, is_initialized
 
 
@@ -43,11 +43,13 @@ def cmd_init(
 
     profile = ProjectProfile(name=project_name, stack=stack)
     init_project_state(cwd, profile)
+    write_project_config(cwd)
 
     load_config(cwd)
 
     c.success("ScopeWrite initialized.")
-    c.muted("  .scopewrite/  — project state")
+    c.muted("  .scopewrite/           — project state")
+    c.muted("  .scopewrite/config.yml — project config (safe defaults)")
     c.muted("  Run [bold]sw status[/bold] to see project state.")
     c.muted("  Run [bold]sw new[/bold] to start a new app creation flow.")
 

@@ -70,6 +70,10 @@ class SafetyConfig(BaseModel):
     require_blueprint_approval: bool = True
     require_task_approval: bool = True
     require_commit_approval: bool = True
+    auto_commit: bool = False
+    auto_push: bool = False
+    prompt_review_required: bool = True
+    audit_before_commit_required: bool = True
 
 
 class AnthropicConfig(BaseModel):
@@ -136,3 +140,34 @@ def ensure_global_config() -> None:
         default = ScopeWriteConfig()
         with GLOBAL_CONFIG_FILE.open("w") as f:
             yaml.dump(default.model_dump(), f, default_flow_style=False)
+
+
+_PROJECT_CONFIG_TEMPLATE = """\
+# ScopeWrite project config — edit to override defaults.
+version: "1"
+
+safety:
+  # Never stage/commit automatically; always require human approval.
+  auto_commit: false
+  auto_push: false
+
+  # Require explicit approval before running agent prompts.
+  prompt_review_required: true
+
+  # Block commit-msg/pr-desc generation until sw audit run passes.
+  audit_before_commit_required: true
+
+  # Require approval before applying a blueprint or task plan.
+  require_blueprint_approval: true
+  require_task_approval: true
+  require_commit_approval: true
+"""
+
+
+def write_project_config(project_root: Path) -> None:
+    """Write .scopewrite/config.yml with MVP safe defaults if it doesn't exist."""
+    config_path = project_root / PROJECT_CONFIG_FILE
+    if config_path.exists():
+        return
+    config_path.parent.mkdir(parents=True, exist_ok=True)
+    config_path.write_text(_PROJECT_CONFIG_TEMPLATE)
