@@ -10,6 +10,7 @@ from typing import Literal, Optional
 
 from scopewrite.auditor import get_last_transcript
 from scopewrite.change_detector import ChangeDetectorResult, detect_changes
+from scopewrite.ledger import record as _ledger_record
 from scopewrite.state import STATE_DIR
 from scopewrite.tasks import TaskFile, load_task
 from scopewrite.validator import get_last_validation
@@ -107,6 +108,14 @@ def run_audit(
     result.md_artifact_path = str(md_path.relative_to(project_root))
     # Update JSON with artifact paths now that they're known
     json_path.write_text(json.dumps(result.to_dict(), indent=2), encoding="utf-8")
+
+    _ledger_record(
+        project_root,
+        "audit_generated",
+        task_id=task_id,
+        verdict=result.verdict,
+        artifact_path=result.json_artifact_path,
+    )
 
     return result
 

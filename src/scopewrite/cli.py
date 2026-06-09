@@ -12,6 +12,7 @@ from scopewrite.commands.blueprint import (
 )
 from scopewrite.commands.commit import cmd_commit_list, cmd_commit_task
 from scopewrite.commands.commit_msg import cmd_commit_msg
+from scopewrite.commands.history import cmd_history
 from scopewrite.commands.pr_desc import cmd_pr_desc
 from scopewrite.commands.doctor import cmd_doctor
 from scopewrite.commands.init import cmd_init
@@ -397,6 +398,15 @@ def pr_desc(
 ) -> None:
     """Generate a PR description artifact for a task. Does not create a PR."""
     cmd_pr_desc(task_id)
+
+
+@app.command("history")
+def history(
+    task_id: str = typer.Option(None, "--task", "-t", help="Filter by task ID"),
+    limit: int = typer.Option(50, "--limit", "-n", help="Maximum number of events to show"),
+) -> None:
+    """Show the task lifecycle event ledger (.scopewrite/history.jsonl)."""
+    cmd_history(task_id=task_id, limit=limit)
 
 
 @app.command("commit-msg")

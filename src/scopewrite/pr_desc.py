@@ -9,6 +9,7 @@ from typing import Optional
 
 from scopewrite.audit import load_latest_audit
 from scopewrite.commit_msg import load_commit_msg
+from scopewrite.ledger import record as _ledger_record
 from scopewrite.state import STATE_DIR
 from scopewrite.tasks import TaskFile, load_task
 
@@ -44,10 +45,18 @@ def generate_and_save_pr_desc(project_root: Path, task_id: str) -> PrDescResult:
     artifact_path = out_dir / f"{task_id}.md"
     artifact_path.write_text(body, encoding="utf-8")
 
+    rel_path = str(artifact_path.relative_to(project_root))
+    _ledger_record(
+        project_root,
+        "pr_desc_generated",
+        task_id=task_id,
+        artifact_path=rel_path,
+    )
+
     return PrDescResult(
         task_id=task_id,
         body=body,
-        artifact_path=str(artifact_path.relative_to(project_root)),
+        artifact_path=rel_path,
         created_at=datetime.now(timezone.utc).isoformat(),
     )
 

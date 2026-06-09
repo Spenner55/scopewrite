@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from scopewrite.db.schema import connect
+from scopewrite.ledger import record as _ledger_record
 from scopewrite.permission_policy import CommandBlockedError, check_command
 from scopewrite.redaction import redact
 
@@ -145,6 +146,15 @@ def _record_validation(
     )
     conn.commit()
     conn.close()
+    _ledger_record(
+        project_root,
+        "validation_recorded",
+        task_id=task_id,
+        command=command,
+        status=status,
+        exit_code=exit_code,
+        artifact_path=relative_path,
+    )
 
 
 def list_validations(project_root: Path) -> list[dict[str, Any]]:

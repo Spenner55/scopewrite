@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from scopewrite.git_utils import default_commit_message, generate_commit_message, get_task_title
+from scopewrite.ledger import record as _ledger_record
 from scopewrite.state import STATE_DIR
 
 _COMMIT_MESSAGES_SUBDIR = "commit-messages"
@@ -57,6 +58,14 @@ def generate_and_save_commit_msg(
 
     rel_path = str(artifact_path.relative_to(project_root))
     created_at = datetime.now(timezone.utc).isoformat()
+
+    _ledger_record(
+        project_root,
+        "commit_msg_generated",
+        task_id=task_id,
+        source=source,
+        artifact_path=rel_path,
+    )
 
     return CommitMsgResult(
         task_id=task_id,

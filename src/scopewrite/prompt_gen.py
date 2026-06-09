@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Optional
 
 from scopewrite.blueprint import load_intake
+from scopewrite.ledger import record as _ledger_record
 from scopewrite.planner import PlanPhase, PlanTask, load_approved_blueprints, load_plan
 from scopewrite.state import STATE_DIR, load_profile
 
@@ -201,6 +202,12 @@ def save_task_prompt(project_root: Path, phase_id: str, task_id: str, content: s
     out_dir.mkdir(parents=True, exist_ok=True)
     prompt_file = out_dir / f"{task_id}.md"
     prompt_file.write_text(content, encoding="utf-8")
+    _ledger_record(
+        project_root,
+        "prompt_generated",
+        task_id=task_id,
+        artifact_path=str(prompt_file.relative_to(project_root)),
+    )
     return prompt_file
 
 

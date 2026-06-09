@@ -24,6 +24,7 @@ from scopewrite.git_utils import (
     get_working_tree_changes,
     is_working_tree_clean,
 )
+from scopewrite.ledger import record as _ledger_record
 from scopewrite.prompt_gen import list_generated_prompts, load_task_prompt
 from scopewrite.redaction import redact, truncate_transcript
 from scopewrite.state import STATE_DIR
@@ -331,6 +332,11 @@ def _begin_task_run(project_root: Path, task_id: str, agent: str, transcript_pat
             "UPDATE tasks SET status = 'in_progress', started_at = datetime('now') WHERE task_id = ?",
             (task_id,),
         )
+    try:
+        rel = str(Path(transcript_path).relative_to(project_root))
+    except ValueError:
+        rel = transcript_path
+    _ledger_record(project_root, "run_started", task_id=task_id, agent=agent, artifact_path=rel)
     return run_id
 
 
@@ -353,6 +359,13 @@ def _finish_task_run(project_root: Path, run_id: int, task_id: str, exit_code: i
                 "UPDATE tasks SET status = 'failed' WHERE task_id = ?",
                 (task_id,),
             )
+    _ledger_record(
+        project_root,
+        "run_finished",
+        task_id=task_id,
+        exit_code=exit_code,
+        status=run_status,
+    )
 
 
 def run_task(
