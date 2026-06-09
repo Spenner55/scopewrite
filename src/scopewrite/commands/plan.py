@@ -97,11 +97,13 @@ def cmd_plan_generate(generator: Optional[str] = None) -> None:
             console.print(f"       [dim]{task.id}[/dim]  {task.title}")
     console.print()
 
-    if cfg.safety.require_task_approval:
+    if not cfg.safety.require_task_approval:
+        approve_plan(project_root)
+        c.success("Plan auto-approved (require_task_approval=false).")
+        c.muted("Next: sw run next  to start the first task.")
+    else:
         c.muted("Review the plan, then run:")
         c.muted("  sw plan approve     (unlock agent execution)")
-    else:
-        c.muted("Task approval disabled in config (require_task_approval=false).")
 
 
 def cmd_plan_list() -> None:

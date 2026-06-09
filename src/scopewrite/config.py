@@ -45,14 +45,7 @@ class AgentConfig(BaseModel):
     ollama_host: str = "http://localhost:11434"
 
 
-class GitConfig(BaseModel):
-    auto_commit: bool = False
-    require_approval: bool = True
-    branch_prefix: str = "sw/"
-
-
 class SafetyConfig(BaseModel):
-    block_env_creation: bool = True
     require_blueprint_approval: bool = True
     require_task_approval: bool = True
     require_commit_approval: bool = True
@@ -69,7 +62,6 @@ class ValidationConfig(BaseModel):
 class ScopeWriteConfig(BaseModel):
     version: str = "1"
     agent: AgentConfig = Field(default_factory=AgentConfig)
-    git: GitConfig = Field(default_factory=GitConfig)
     safety: SafetyConfig = Field(default_factory=SafetyConfig)
     anthropic: AnthropicConfig = Field(default_factory=AnthropicConfig)
     validation: ValidationConfig = Field(default_factory=ValidationConfig)

@@ -76,12 +76,25 @@ def cmd_blueprint_generate(generator: Optional[str] = None) -> None:
         c.success(f"{fname} → {bpath.relative_to(project_root)}")
     console.print()
 
-    if cfg.safety.require_blueprint_approval:
+    if not cfg.safety.require_blueprint_approval:
+        conn = connect(project_root)
+        for fname, bp_path in generated:
+            conn.execute(
+                """
+                INSERT INTO blueprints (name, path, approved, approved_at)
+                VALUES (?, ?, 1, datetime('now'))
+                ON CONFLICT(name) DO UPDATE SET approved = 1, approved_at = datetime('now')
+                """,
+                (fname, str(bp_path)),
+            )
+        conn.commit()
+        conn.close()
+        c.success("Blueprints auto-approved (require_blueprint_approval=false).")
+        c.muted("Next: sw plan generate")
+    else:
         c.muted("Review blueprints in .scopewrite/blueprints/ then run:")
         c.muted("  sw blueprint approve --all       (approve all at once)")
         c.muted("  sw blueprint approve product.md  (approve one by name)")
-    else:
-        c.muted("Blueprint approval disabled in config (require_blueprint_approval=false).")
 
 
 def cmd_blueprint_list() -> None:

@@ -1,0 +1,225 @@
+"""Tests verifying safety config flags change actual command behavior."""
+
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+
+import yaml
+
+from scopewrite.config import SafetyConfig, ScopeWriteConfig
+from scopewrite.db.schema import connect, init_db
+from scopewrite.planner import PlanPhase, PlanTask, is_plan_approved, save_plan
+from scopewrite.state import STATE_DIR
+
+
+# ---------------------------------------------------------------------------
+# Shared fixtures
+# ---------------------------------------------------------------------------
+
+def _setup_project(tmp_path: Path) -> Path:
+    state_dir = tmp_path / STATE_DIR
+    state_dir.mkdir()
+    init_db(tmp_path)
+    profile = {
+        "name": "test-app",
+        "stack": "react-express-postgres",
+        "status": "active",
+        "auth_mode": "none",
+        "billing_mode": "none",
+        "app_size": "tiny_demo",
+        "idea": "",
+        "target_user": "",
+        "problem": "",
+        "core_workflow": "",
+        "phases": [],
+    }
+    (state_dir / "project-profile.yml").write_text(yaml.dump(profile))
+    intake = {
+        "app": {
+            "name": "test-app",
+            "idea": "A task tracker",
+            "stack_preset": "react-express-postgres",
+            "auth_mode": "none",
+            "billing_mode": "none",
+            "app_size": "tiny_demo",
+            "deployment_target": "local_only",
+        }
+    }
+    (state_dir / "intake.yml").write_text(yaml.dump(intake))
+    return tmp_path
+
+
+def _blueprint_approved(project_root: Path, filename: str) -> bool:
+    conn = connect(project_root)
+    row = conn.execute(
+        "SELECT approved FROM blueprints WHERE name = ?", (filename,)
+    ).fetchone()
+    conn.close()
+    return bool(row and row["approved"])
+
+
+_SAMPLE_PLAN_YAML = """
+phases:
+  - id: p1
+    title: Foundation
+    tasks:
+      - id: p1-t1
+        title: Init DB
+"""
+
+
+# ---------------------------------------------------------------------------
+# require_blueprint_approval
+# ---------------------------------------------------------------------------
+
+def test_blueprint_approval_disabled_auto_approves(tmp_path):
+    """require_blueprint_approval=False causes generated blueprints to be auto-approved in DB."""
+    _setup_project(tmp_path)
+    cfg = ScopeWriteConfig(safety=SafetyConfig(require_blueprint_approval=False))
+
+    with (
+        patch("scopewrite.commands.blueprint.find_project_root", return_value=tmp_path),
+        patch("scopewrite.commands.blueprint.load_config", return_value=cfg),
+        patch("scopewrite.commands.blueprint.load_intake") as mock_intake,
+        patch("scopewrite.commands.blueprint.stream_blueprint", return_value=iter(["# Content"])),
+    ):
+        mock_intake.return_value = MagicMock(
+            name="test-app",
+            stack_preset="react-express-postgres",
+        )
+        from scopewrite.commands.blueprint import cmd_blueprint_generate
+        cmd_blueprint_generate()
+
+    conn = connect(tmp_path)
+    rows = conn.execute("SELECT name, approved FROM blueprints").fetchall()
+    conn.close()
+    assert rows, "Expected blueprint rows in DB"
+    for row in rows:
+        assert row["approved"] == 1, f"{row['name']} not auto-approved"
+
+
+def test_blueprint_approval_enabled_does_not_auto_approve(tmp_path):
+    """require_blueprint_approval=True leaves blueprints unapproved after generation."""
+    _setup_project(tmp_path)
+    cfg = ScopeWriteConfig(safety=SafetyConfig(require_blueprint_approval=True))
+
+    with (
+        patch("scopewrite.commands.blueprint.find_project_root", return_value=tmp_path),
+        patch("scopewrite.commands.blueprint.load_config", return_value=cfg),
+        patch("scopewrite.commands.blueprint.load_intake") as mock_intake,
+        patch("scopewrite.commands.blueprint.stream_blueprint", return_value=iter(["# Content"])),
+    ):
+        mock_intake.return_value = MagicMock(
+            name="test-app",
+            stack_preset="react-express-postgres",
+        )
+        from scopewrite.commands.blueprint import cmd_blueprint_generate
+        cmd_blueprint_generate()
+
+    conn = connect(tmp_path)
+    rows = conn.execute("SELECT name, approved FROM blueprints").fetchall()
+    conn.close()
+    # Either no rows at all, or all unapproved
+    for row in rows:
+        assert row["approved"] == 0, f"{row['name']} was unexpectedly auto-approved"
+
+
+# ---------------------------------------------------------------------------
+# require_task_approval
+# ---------------------------------------------------------------------------
+
+def _make_approved_blueprint(project_root: Path) -> None:
+    bp_dir = project_root / STATE_DIR / "blueprints"
+    bp_dir.mkdir(exist_ok=True)
+    (bp_dir / "product.md").write_text("# Product Vision", encoding="utf-8")
+    conn = connect(project_root)
+    conn.execute(
+        "INSERT OR REPLACE INTO blueprints (name, path, approved, approved_at) VALUES (?, ?, 1, datetime('now'))",
+        ("product.md", str(bp_dir / "product.md")),
+    )
+    conn.commit()
+    conn.close()
+
+
+def test_task_approval_disabled_auto_approves_plan(tmp_path):
+    """require_task_approval=False causes the generated plan to be auto-approved."""
+    _setup_project(tmp_path)
+    _make_approved_blueprint(tmp_path)
+    cfg = ScopeWriteConfig(safety=SafetyConfig(require_task_approval=False))
+
+    with (
+        patch("scopewrite.commands.plan.find_project_root", return_value=tmp_path),
+        patch("scopewrite.commands.plan.load_config", return_value=cfg),
+        patch("scopewrite.commands.plan.load_approved_blueprints", return_value={"product.md": "# Product Vision"}),
+        patch("scopewrite.commands.plan.stream_plan", return_value=iter([_SAMPLE_PLAN_YAML])),
+    ):
+        from scopewrite.commands.plan import cmd_plan_generate
+        cmd_plan_generate()
+
+    assert is_plan_approved(tmp_path), "Plan should be auto-approved when require_task_approval=False"
+
+
+def test_task_approval_enabled_leaves_plan_unapproved(tmp_path):
+    """require_task_approval=True leaves the plan unapproved after generation."""
+    _setup_project(tmp_path)
+    _make_approved_blueprint(tmp_path)
+    cfg = ScopeWriteConfig(safety=SafetyConfig(require_task_approval=True))
+
+    with (
+        patch("scopewrite.commands.plan.find_project_root", return_value=tmp_path),
+        patch("scopewrite.commands.plan.load_config", return_value=cfg),
+        patch("scopewrite.commands.plan.load_approved_blueprints", return_value={"product.md": "# Product Vision"}),
+        patch("scopewrite.commands.plan.stream_plan", return_value=iter([_SAMPLE_PLAN_YAML])),
+    ):
+        from scopewrite.commands.plan import cmd_plan_generate
+        cmd_plan_generate()
+
+    assert not is_plan_approved(tmp_path), "Plan should remain unapproved when require_task_approval=True"
+
+
+# ---------------------------------------------------------------------------
+# require_commit_approval
+# ---------------------------------------------------------------------------
+
+def test_commit_approval_disabled_skips_confirmation(tmp_path):
+    """require_commit_approval=False bypasses the confirmation prompt."""
+    _setup_project(tmp_path)
+    phases = [PlanPhase(id="p1", title="Foundation", tasks=[PlanTask(id="p1-t1", title="Init DB")])]
+    save_plan(tmp_path, phases)
+
+    cfg = ScopeWriteConfig(safety=SafetyConfig(require_commit_approval=False))
+
+    with (
+        patch("scopewrite.commands.commit.find_project_root", return_value=tmp_path),
+        patch("scopewrite.commands.commit.load_config", return_value=cfg),
+        patch("scopewrite.commands.commit.get_task_title", return_value="Init DB"),
+        patch("scopewrite.commands.commit.git_status_short", return_value="M  src/main.py"),
+        patch("scopewrite.commands.commit.commit_task", return_value="abc1234") as mock_commit,
+        patch("typer.confirm") as mock_confirm,
+    ):
+        from scopewrite.commands.commit import cmd_commit_task
+        cmd_commit_task("p1-t1", message=None, yes=False)
+
+    mock_commit.assert_called_once()
+    mock_confirm.assert_not_called()
+
+
+def test_commit_approval_enabled_prompts_confirmation(tmp_path):
+    """require_commit_approval=True triggers a confirmation prompt."""
+    _setup_project(tmp_path)
+    phases = [PlanPhase(id="p1", title="Foundation", tasks=[PlanTask(id="p1-t1", title="Init DB")])]
+    save_plan(tmp_path, phases)
+
+    cfg = ScopeWriteConfig(safety=SafetyConfig(require_commit_approval=True))
+
+    with (
+        patch("scopewrite.commands.commit.find_project_root", return_value=tmp_path),
+        patch("scopewrite.commands.commit.load_config", return_value=cfg),
+        patch("scopewrite.commands.commit.get_task_title", return_value="Init DB"),
+        patch("scopewrite.commands.commit.git_status_short", return_value="M  src/main.py"),
+        patch("scopewrite.commands.commit.commit_task", return_value="abc1234"),
+        patch("typer.confirm", return_value=True) as mock_confirm,
+    ):
+        from scopewrite.commands.commit import cmd_commit_task
+        cmd_commit_task("p1-t1", message=None, yes=False)
+
+    mock_confirm.assert_called_once()
