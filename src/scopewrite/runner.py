@@ -7,8 +7,15 @@ import subprocess
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Optional, Protocol, runtime_checkable
+from typing import Any, Callable, Literal, Optional, Protocol, runtime_checkable
 
+from scopewrite.agent_process import (
+    ApprovalRequest,
+    ApprovalTimeoutError,
+    ClaudeApprovalDetector,
+    RunTimeoutError,
+    run_agent_process,
+)
 from scopewrite.db.schema import connect, db_transaction
 from scopewrite.prompt_gen import list_generated_prompts, load_task_prompt
 from scopewrite.redaction import redact, truncate_transcript
@@ -63,6 +70,70 @@ def _summarize_tool_input(input_dict: dict[str, Any]) -> str:
         parts.append(f"{k}={v_str!r}")
     suffix = ", …" if len(input_dict) > 2 else ""
     return ", ".join(parts) + suffix
+
+
+def _console_approval_prompt(req: ApprovalRequest) -> bool:
+    """Display an approval prompt to the user and return True if approved."""
+    sys.stdout.write("\nAgent requests permission to run a command.\n\n")
+    sys.stdout.write(f"Agent: {req.agent}\n")
+    sys.stdout.write(f"Risk: {req.risk}\n")
+    if req.cwd:
+        sys.stdout.write(f"Working directory: {req.cwd}\n")
+    if req.command:
+        sys.stdout.write(f"\nCommand:\n  {req.command}\n")
+    sys.stdout.write("\n")
+    sys.stdout.flush()
+    answer = input("Approve? [y/N] ").strip().lower()
+    return answer in ("y", "yes")
+
+
+def _process_chunks(
+    chunks: list[str],
+    transcript_lines: list[str],
+) -> None:
+    """Process output chunks from run_agent_process: display Claude events and record transcripts."""
+    buf = ""
+    for chunk in chunks:
+        buf += chunk
+    # Process all accumulated text line by line
+    lines = buf.splitlines(keepends=True)
+    # Handle trailing partial line (no newline at end)
+    if buf and not buf.endswith("\n"):
+        lines = buf.splitlines(keepends=True)
+
+    for line in lines:
+        stripped = line.strip()
+        if not stripped:
+            continue
+        if stripped.startswith("[approval ") or stripped.startswith("[TIMEOUT"):
+            out = stripped + ("\n" if not stripped.endswith("\n") else "")
+            sys.stdout.write(out)
+            sys.stdout.flush()
+            transcript_lines.append(redact(out))
+            continue
+        try:
+            event = json.loads(stripped)
+        except json.JSONDecodeError:
+            out = line if line.endswith("\n") else line + "\n"
+            sys.stdout.write(out)
+            sys.stdout.flush()
+            transcript_lines.append(redact(out))
+            continue
+        event_type = event.get("type", "")
+        if event_type == "assistant":
+            for item in event.get("message", {}).get("content", []):
+                if item.get("type") == "text":
+                    text = item["text"]
+                    sys.stdout.write(text)
+                    sys.stdout.flush()
+                    transcript_lines.append(redact(text))
+                elif item.get("type") == "tool_use":
+                    name = item.get("name", "unknown")
+                    summary = _summarize_tool_input(item.get("input", {}))
+                    display = f"\033[36m[tool]\033[0m {name}({summary})\n"
+                    sys.stdout.write(display)
+                    sys.stdout.flush()
+                    transcript_lines.append(redact(f"[tool] {name}({summary})\n"))
 
 
 VALID_ADAPTERS = frozenset({"claude-code"})
@@ -179,6 +250,10 @@ def run_task(
     model: Optional[str] = None,
     timeout_seconds: Optional[int] = None,
     transcript_max_bytes: int = 5_000_000,
+    bridge_enabled: bool = True,
+    approval_prompt_timeout_seconds: int = 300,
+    approval_default_response: Literal["deny", "approve"] = "deny",
+    approval_callback: Optional[Callable[[ApprovalRequest], bool]] = None,
 ) -> int:
     """Execute a task using the specified agent adapter. Returns exit code."""
     if permission_mode not in VALID_PERMISSION_MODES:
@@ -222,67 +297,102 @@ def run_task(
     cmd = adapter.build_command(prompt, project_root, permission_mode)
     transcript_lines: list[str] = []
 
-    try:
-        proc = subprocess.Popen(
-            cmd,
-            cwd=str(project_root),
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-        )
-        assert proc.stdout is not None
-        for raw in proc.stdout:
-            raw = raw.strip()
-            if not raw:
-                continue
-            try:
-                event = json.loads(raw)
-            except json.JSONDecodeError:
-                sys.stdout.write(raw + "\n")
-                sys.stdout.flush()
-                transcript_lines.append(redact(raw + "\n"))
-                continue
-
-            event_type = event.get("type", "")
-
-            if event_type == "assistant":
-                for item in event.get("message", {}).get("content", []):
-                    if item.get("type") == "text":
-                        text = item["text"]
-                        sys.stdout.write(text)
-                        sys.stdout.flush()
-                        transcript_lines.append(redact(text))
-                    elif item.get("type") == "tool_use":
-                        name = item.get("name", "unknown")
-                        summary = _summarize_tool_input(item.get("input", {}))
-                        line = f"\033[36m[tool]\033[0m {name}({summary})\n"
-                        sys.stdout.write(line)
-                        sys.stdout.flush()
-                        transcript_lines.append(redact(f"[tool] {name}({summary})\n"))
-            # tool_result and result events are suppressed from display
+    if bridge_enabled:
+        detectors = [ClaudeApprovalDetector()] if adapter_name == "claude-code" else []
+        cb = approval_callback or _console_approval_prompt
 
         try:
-            proc.wait(timeout=timeout_seconds)
-        except subprocess.TimeoutExpired:
-            proc.terminate()
-            try:
-                proc.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                proc.kill()
-                proc.wait()
+            exit_code, chunks = run_agent_process(
+                cmd,
+                project_root,
+                detectors,
+                cb,
+                bridge_enabled=True,
+                approval_prompt_timeout_seconds=approval_prompt_timeout_seconds,
+                approval_default_response=approval_default_response,
+                run_timeout_seconds=timeout_seconds,
+            )
+            _process_chunks(chunks, transcript_lines)
+        except RunTimeoutError as exc:
             transcript_lines.append(f"\n[TIMEOUT after {timeout_seconds}s]\n")
             content = truncate_transcript("".join(transcript_lines), transcript_max_bytes)
             transcript_path.write_text(content, encoding="utf-8")
             _finish_task_run(project_root, run_id, task_id, 1)
-            raise RuntimeError(f"Agent timed out after {timeout_seconds}s")
+            raise RuntimeError(f"Agent timed out after {timeout_seconds}s") from exc
+        except ApprovalTimeoutError as exc:
+            transcript_lines.append(f"\n[APPROVAL TIMEOUT: {exc}]\n")
+            content = truncate_transcript("".join(transcript_lines), transcript_max_bytes)
+            transcript_path.write_text(content, encoding="utf-8")
+            _finish_task_run(project_root, run_id, task_id, 1)
+            raise RuntimeError(str(exc)) from exc
+        except RuntimeError:
+            raise
+        except Exception as exc:
+            transcript_path.write_text(f"ERROR: {exc}\n", encoding="utf-8")
+            _finish_task_run(project_root, run_id, task_id, 1)
+            raise RuntimeError(f"Agent execution failed: {exc}") from exc
+    else:
+        try:
+            proc = subprocess.Popen(
+                cmd,
+                cwd=str(project_root),
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+            )
+            assert proc.stdout is not None
+            for raw in proc.stdout:
+                raw = raw.strip()
+                if not raw:
+                    continue
+                try:
+                    event = json.loads(raw)
+                except json.JSONDecodeError:
+                    sys.stdout.write(raw + "\n")
+                    sys.stdout.flush()
+                    transcript_lines.append(redact(raw + "\n"))
+                    continue
 
-        exit_code = proc.returncode
-    except RuntimeError:
-        raise
-    except Exception as exc:
-        transcript_path.write_text(f"ERROR: {exc}\n", encoding="utf-8")
-        _finish_task_run(project_root, run_id, task_id, 1)
-        raise RuntimeError(f"Agent execution failed: {exc}") from exc
+                event_type = event.get("type", "")
+
+                if event_type == "assistant":
+                    for item in event.get("message", {}).get("content", []):
+                        if item.get("type") == "text":
+                            text = item["text"]
+                            sys.stdout.write(text)
+                            sys.stdout.flush()
+                            transcript_lines.append(redact(text))
+                        elif item.get("type") == "tool_use":
+                            name = item.get("name", "unknown")
+                            summary = _summarize_tool_input(item.get("input", {}))
+                            line = f"\033[36m[tool]\033[0m {name}({summary})\n"
+                            sys.stdout.write(line)
+                            sys.stdout.flush()
+                            transcript_lines.append(redact(f"[tool] {name}({summary})\n"))
+                # tool_result and result events are suppressed from display
+
+            try:
+                proc.wait(timeout=timeout_seconds)
+            except subprocess.TimeoutExpired:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait()
+                transcript_lines.append(f"\n[TIMEOUT after {timeout_seconds}s]\n")
+                content = truncate_transcript("".join(transcript_lines), transcript_max_bytes)
+                transcript_path.write_text(content, encoding="utf-8")
+                _finish_task_run(project_root, run_id, task_id, 1)
+                raise RuntimeError(f"Agent timed out after {timeout_seconds}s")
+
+            exit_code = proc.returncode
+        except RuntimeError:
+            raise
+        except Exception as exc:
+            transcript_path.write_text(f"ERROR: {exc}\n", encoding="utf-8")
+            _finish_task_run(project_root, run_id, task_id, 1)
+            raise RuntimeError(f"Agent execution failed: {exc}") from exc
 
     content = truncate_transcript("".join(transcript_lines), transcript_max_bytes)
     transcript_path.write_text(content, encoding="utf-8")

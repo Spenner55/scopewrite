@@ -187,21 +187,13 @@ def _setup_project(tmp_path: Path) -> Path:
 
 
 class TestTranscriptRedaction:
-    def _mock_popen(self, lines: list[str], returncode: int = 0):
-        mock_proc = MagicMock()
-        mock_proc.stdout = iter(lines)
-        mock_proc.returncode = returncode
-        mock_proc.wait = MagicMock()
-        return mock_proc
-
     def test_api_key_in_output_is_redacted_in_transcript(self, tmp_path):
         _setup_project(tmp_path)
         secret_line = "sk-ant-api03-abcdefghijklmnopqrstuvwxyz123456"
-        mock_proc = self._mock_popen([f"{secret_line}\n"], returncode=0)
 
         with (
             patch("scopewrite.runner.ClaudeCodeAdapter.check_available", return_value=True),
-            patch("subprocess.Popen", return_value=mock_proc),
+            patch("scopewrite.runner.run_agent_process", return_value=(0, [f"{secret_line}\n"])),
         ):
             run_task(tmp_path, "p1-t1")
 
@@ -213,11 +205,10 @@ class TestTranscriptRedaction:
     def test_bearer_token_in_output_is_redacted(self, tmp_path):
         _setup_project(tmp_path)
         line = "Authorization: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.payload.sig\n"
-        mock_proc = self._mock_popen([line], returncode=0)
 
         with (
             patch("scopewrite.runner.ClaudeCodeAdapter.check_available", return_value=True),
-            patch("subprocess.Popen", return_value=mock_proc),
+            patch("scopewrite.runner.run_agent_process", return_value=(0, [line])),
         ):
             run_task(tmp_path, "p1-t1")
 
@@ -229,11 +220,10 @@ class TestTranscriptRedaction:
     def test_transcript_truncated_when_over_limit(self, tmp_path):
         _setup_project(tmp_path)
         long_line = ("normal output " * 100) + "\n"
-        mock_proc = self._mock_popen([long_line], returncode=0)
 
         with (
             patch("scopewrite.runner.ClaudeCodeAdapter.check_available", return_value=True),
-            patch("subprocess.Popen", return_value=mock_proc),
+            patch("scopewrite.runner.run_agent_process", return_value=(0, [long_line])),
         ):
             run_task(tmp_path, "p1-t1", transcript_max_bytes=50)
 
@@ -243,11 +233,10 @@ class TestTranscriptRedaction:
 
     def test_clean_output_stored_verbatim(self, tmp_path):
         _setup_project(tmp_path)
-        mock_proc = self._mock_popen(["clean output line\n"], returncode=0)
 
         with (
             patch("scopewrite.runner.ClaudeCodeAdapter.check_available", return_value=True),
-            patch("subprocess.Popen", return_value=mock_proc),
+            patch("scopewrite.runner.run_agent_process", return_value=(0, ["clean output line\n"])),
         ):
             run_task(tmp_path, "p1-t1")
 

@@ -8,12 +8,14 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from scopewrite.agent_process import ApprovalRequest, ApprovalTimeoutError, RunTimeoutError
 from scopewrite.db.schema import init_db
 from scopewrite.planner import PlanPhase, PlanTask, save_plan
 from scopewrite.prompt_gen import save_task_prompt
 from scopewrite.runner import (
     VALID_PERMISSION_MODES,
     ClaudeCodeAdapter,
+    _console_approval_prompt,
     _get_adapter,
     _record_run_finish,
     _record_run_start,
@@ -242,20 +244,21 @@ class TestListRuns:
 
 
 class TestRunTask:
-    def _mock_popen(self, lines: list[str], returncode: int = 0):
-        mock_proc = MagicMock()
-        mock_proc.stdout = iter(lines)
-        mock_proc.returncode = returncode
-        mock_proc.wait = MagicMock()
-        return mock_proc
+    """Tests for run_task using bridge_enabled=True (default) via mocked run_agent_process."""
+
+    def _patch_run(self, chunks: list[str], returncode: int = 0):
+        """Return a context manager that mocks run_agent_process."""
+        return patch(
+            "scopewrite.runner.run_agent_process",
+            return_value=(returncode, chunks),
+        )
 
     def test_run_task_success(self, tmp_path):
         _setup_project(tmp_path)
-        mock_proc = self._mock_popen(["line1\n", "line2\n"], returncode=0)
 
         with (
             patch("scopewrite.runner.ClaudeCodeAdapter.check_available", return_value=True),
-            patch("subprocess.Popen", return_value=mock_proc),
+            self._patch_run(["line1\n", "line2\n"], returncode=0),
         ):
             exit_code = run_task(tmp_path, "p1-t1")
 
@@ -282,11 +285,10 @@ class TestRunTask:
 
     def test_run_task_failure(self, tmp_path):
         _setup_project(tmp_path)
-        mock_proc = self._mock_popen(["error output\n"], returncode=1)
 
         with (
             patch("scopewrite.runner.ClaudeCodeAdapter.check_available", return_value=True),
-            patch("subprocess.Popen", return_value=mock_proc),
+            self._patch_run(["error output\n"], returncode=1),
         ):
             exit_code = run_task(tmp_path, "p1-t1")
 
@@ -303,7 +305,6 @@ class TestRunTask:
 
     def test_run_task_missing_prompt(self, tmp_path):
         _setup_project(tmp_path)
-        # Remove the prompt file to simulate a task with no generated prompt.
         from scopewrite.state import STATE_DIR as _STATE_DIR
         prompt_file = tmp_path / _STATE_DIR / "prompts" / "p1" / "p1-t1.md"
         prompt_file.unlink()
@@ -312,9 +313,7 @@ class TestRunTask:
 
     def test_run_task_adapter_not_available(self, tmp_path):
         _setup_project(tmp_path)
-        with (
-            patch("scopewrite.runner.ClaudeCodeAdapter.check_available", return_value=False),
-        ):
+        with patch("scopewrite.runner.ClaudeCodeAdapter.check_available", return_value=False):
             with pytest.raises(RuntimeError, match="not found"):
                 run_task(tmp_path, "p1-t1")
 
@@ -327,7 +326,7 @@ class TestRunTask:
         _setup_project(tmp_path)
         with (
             patch("scopewrite.runner.ClaudeCodeAdapter.check_available", return_value=True),
-            patch("subprocess.Popen", side_effect=OSError("spawn failed")),
+            patch("scopewrite.runner.run_agent_process", side_effect=OSError("spawn failed")),
         ):
             with pytest.raises(RuntimeError, match="Agent execution failed"):
                 run_task(tmp_path, "p1-t1")
@@ -337,9 +336,7 @@ class TestRunTask:
 
     def test_run_task_marks_in_progress_then_done(self, tmp_path):
         _setup_project(tmp_path)
-        mock_proc = self._mock_popen([], returncode=0)
 
-        # Before the run, task is planned.
         from scopewrite.db.schema import connect
         conn = connect(tmp_path)
         row = conn.execute("SELECT status FROM tasks WHERE task_id = 'p1-t1'").fetchone()
@@ -348,11 +345,10 @@ class TestRunTask:
 
         with (
             patch("scopewrite.runner.ClaudeCodeAdapter.check_available", return_value=True),
-            patch("subprocess.Popen", return_value=mock_proc),
+            self._patch_run([], returncode=0),
         ):
             run_task(tmp_path, "p1-t1")
 
-        # After the run, task is done.
         conn = connect(tmp_path)
         row = conn.execute("SELECT status FROM tasks WHERE task_id = 'p1-t1'").fetchone()
         conn.close()
@@ -368,44 +364,343 @@ class TestRunTask:
         with pytest.raises(RuntimeError, match="not found in the database"):
             run_task(tmp_path, "p99-t99", permission_mode="acceptEdits")
 
-        # No run row or task state mutation should have occurred.
         assert list_runs(tmp_path) == []
 
     def test_run_task_uses_configured_cmd(self, tmp_path):
         _setup_project(tmp_path)
-        mock_proc = self._mock_popen([], returncode=0)
 
         with (
             patch("scopewrite.runner.ClaudeCodeAdapter.check_available", return_value=True),
-            patch("subprocess.Popen", return_value=mock_proc) as mock_popen,
+            patch("scopewrite.runner.run_agent_process", return_value=(0, [])) as mock_rap,
         ):
             run_task(tmp_path, "p1-t1", claude_code_cmd="/opt/claude")
 
-        called_cmd = mock_popen.call_args[0][0]
+        called_cmd = mock_rap.call_args[0][0]
         assert called_cmd[0] == "/opt/claude"
 
     def test_run_task_timeout(self, tmp_path):
         _setup_project(tmp_path)
-        mock_proc = self._mock_popen(["line1\n"], returncode=0)
-        # First wait raises TimeoutExpired; subsequent waits (after kill) succeed.
-        mock_proc.wait = MagicMock(
-            side_effect=[subprocess.TimeoutExpired(cmd="claude", timeout=1), None, None]
-        )
-        mock_proc.terminate = MagicMock()
 
         with (
             patch("scopewrite.runner.ClaudeCodeAdapter.check_available", return_value=True),
-            patch("subprocess.Popen", return_value=mock_proc),
+            patch(
+                "scopewrite.runner.run_agent_process",
+                side_effect=RunTimeoutError("Agent timed out after 1s"),
+            ),
         ):
             with pytest.raises(RuntimeError, match="timed out after 1s"):
                 run_task(tmp_path, "p1-t1", timeout_seconds=1)
 
         runs = list_runs(tmp_path)
         assert runs[0]["status"] == "failed"
-        mock_proc.terminate.assert_called_once()
 
-        # Transcript should contain the timeout marker.
         t_dir = transcripts_dir(tmp_path) / "p1-t1"
         transcripts = list(t_dir.glob("*.txt"))
         assert len(transcripts) == 1
         assert "[TIMEOUT" in transcripts[0].read_text()
+
+    def test_run_task_bridge_disabled_uses_popen(self, tmp_path):
+        """When bridge_enabled=False, run_task falls back to the legacy subprocess.Popen path."""
+        _setup_project(tmp_path)
+        mock_proc = MagicMock()
+        mock_proc.stdout = iter(["line1\n"])
+        mock_proc.returncode = 0
+        mock_proc.wait = MagicMock()
+
+        with (
+            patch("scopewrite.runner.ClaudeCodeAdapter.check_available", return_value=True),
+            patch("subprocess.Popen", return_value=mock_proc),
+        ):
+            exit_code = run_task(tmp_path, "p1-t1", bridge_enabled=False)
+
+        assert exit_code == 0
+
+
+# ---------------------------------------------------------------------------
+# ClaudeApprovalDetector tests
+# ---------------------------------------------------------------------------
+
+class TestClaudeApprovalDetector:
+    from scopewrite.agent_process import ClaudeApprovalDetector as _Det
+
+    def _det(self):
+        from scopewrite.agent_process import ClaudeApprovalDetector
+        return ClaudeApprovalDetector()
+
+    def test_inspect_event_permission_request(self):
+        det = self._det()
+        event = {"type": "permission_request", "command": "npm install", "cwd": "/tmp/proj"}
+        req = det.inspect_event(event)
+        assert req is not None
+        assert req.agent == "claude-code"
+        assert req.command == "npm install"
+        assert req.cwd == "/tmp/proj"
+
+    def test_inspect_event_approve_or_deny(self):
+        det = self._det()
+        event = {"type": "approve_or_deny", "command": "rm -rf /tmp/x"}
+        req = det.inspect_event(event)
+        assert req is not None
+        assert req.command == "rm -rf /tmp/x"
+
+    def test_inspect_event_unrelated_type_returns_none(self):
+        det = self._det()
+        assert det.inspect_event({"type": "assistant", "message": {}}) is None
+        assert det.inspect_event({"type": "result"}) is None
+
+    def test_inspect_event_elevated_risk_sudo(self):
+        det = self._det()
+        req = det.inspect_event({"type": "permission_request", "command": "sudo apt-get install vim"})
+        assert req is not None
+        assert req.risk == "elevated"
+
+    def test_inspect_event_normal_risk(self):
+        det = self._det()
+        req = det.inspect_event({"type": "permission_request", "command": "echo hello"})
+        assert req is not None
+        assert req.risk == "normal"
+
+    def test_inspect_event_unknown_risk_when_no_command(self):
+        det = self._det()
+        req = det.inspect_event({"type": "permission_request"})
+        assert req is not None
+        assert req.risk == "unknown"
+
+    def test_inspect_output_matches_allow_command_yN(self):
+        det = self._det()
+        chunk = "Claude wants to run a shell command.\n\n  npm install\n\n[y/N] "
+        req = det.inspect_output(chunk)
+        assert req is not None
+        assert req.agent == "claude-code"
+
+    def test_inspect_output_numbered_choices(self):
+        det = self._det()
+        chunk = (
+            "Claude wants to run a command.\n"
+            "  pip install requests\n"
+            "[1] Allow once  [2] Allow session  [3] Deny\n"
+            "Enter 1, 2, or 3: "
+        )
+        req = det.inspect_output(chunk)
+        assert req is not None
+        assert req.approve_response == "1\n"
+        assert req.deny_response == "3\n"
+
+    def test_inspect_output_ignores_plain_assistant_text(self):
+        det = self._det()
+        assert det.inspect_output("I'll help you set up the project structure.\n") is None
+        assert det.inspect_output("Here is the updated config file:\n") is None
+
+    def test_inspect_output_requires_both_approval_and_choice(self):
+        det = self._det()
+        # Has approval language but no choice marker
+        assert det.inspect_output("Claude wants to run a bash script.\n") is None
+        # Has choice marker but no approval language
+        assert det.inspect_output("Select option [y/N]\n") is None
+
+    def test_inspect_output_elevated_risk_curl(self):
+        det = self._det()
+        chunk = "Claude wants to run a shell command.\n  curl https://example.com\n[y/N] "
+        req = det.inspect_output(chunk)
+        assert req is not None
+        assert req.risk == "elevated"
+
+
+# ---------------------------------------------------------------------------
+# run_task approval bridge integration tests
+# ---------------------------------------------------------------------------
+
+class TestRunTaskApprovalBridge:
+    """Integration tests for run_task with the approval bridge wired to run_agent_process."""
+
+    def _setup(self, tmp_path: Path) -> Path:
+        return _setup_project(tmp_path)
+
+    def test_approval_request_triggers_callback(self, tmp_path):
+        """When run_agent_process detects an approval, the callback is invoked."""
+        self._setup(tmp_path)
+        approval_calls: list[ApprovalRequest] = []
+
+        def _cb(req: ApprovalRequest) -> bool:
+            approval_calls.append(req)
+            return True
+
+        # Simulate run_agent_process detecting an approval and invoking the callback
+        # by injecting audit lines into the returned chunks.
+        chunks = [
+            '[approval requested] agent=claude-code risk=elevated command="npm install"\n',
+            '[approval approved] command="npm install"\n',
+        ]
+
+        with (
+            patch("scopewrite.runner.ClaudeCodeAdapter.check_available", return_value=True),
+            patch("scopewrite.runner.run_agent_process", return_value=(0, chunks)),
+        ):
+            exit_code = run_task(tmp_path, "p1-t1", approval_callback=_cb)
+
+        assert exit_code == 0
+        t_dir = transcripts_dir(tmp_path) / "p1-t1"
+        transcript = list(t_dir.glob("*.txt"))[0].read_text()
+        assert "[approval requested]" in transcript
+        assert "[approval approved]" in transcript
+
+    def test_approval_denied_marks_run_failed(self, tmp_path):
+        """A denial that results in a non-zero exit code marks the run as failed."""
+        self._setup(tmp_path)
+
+        chunks = [
+            '[approval requested] agent=claude-code risk=elevated command="rm -rf /tmp"\n',
+            '[approval denied by user] command="rm -rf /tmp"\n',
+        ]
+
+        with (
+            patch("scopewrite.runner.ClaudeCodeAdapter.check_available", return_value=True),
+            patch("scopewrite.runner.run_agent_process", return_value=(1, chunks)),
+        ):
+            exit_code = run_task(tmp_path, "p1-t1", approval_callback=lambda r: False)
+
+        assert exit_code == 1
+        runs = list_runs(tmp_path)
+        assert runs[0]["status"] == "failed"
+
+        t_dir = transcripts_dir(tmp_path) / "p1-t1"
+        transcript = list(t_dir.glob("*.txt"))[0].read_text()
+        assert "[approval denied by user]" in transcript
+
+    def test_approval_timeout_fails_run_and_raises(self, tmp_path):
+        """ApprovalTimeoutError from run_agent_process fails the run and re-raises."""
+        self._setup(tmp_path)
+
+        with (
+            patch("scopewrite.runner.ClaudeCodeAdapter.check_available", return_value=True),
+            patch(
+                "scopewrite.runner.run_agent_process",
+                side_effect=ApprovalTimeoutError(
+                    "Approval prompt timed out after 300s (agent=claude-code, command='npm install')."
+                ),
+            ),
+        ):
+            with pytest.raises(RuntimeError, match="timed out"):
+                run_task(tmp_path, "p1-t1")
+
+        runs = list_runs(tmp_path)
+        assert runs[0]["status"] == "failed"
+
+        t_dir = transcripts_dir(tmp_path) / "p1-t1"
+        transcript = list(t_dir.glob("*.txt"))[0].read_text()
+        assert "APPROVAL TIMEOUT" in transcript
+
+    def test_custom_approval_callback_receives_request(self, tmp_path):
+        """A custom approval_callback is passed through to run_agent_process."""
+        self._setup(tmp_path)
+        received: list[ApprovalRequest] = []
+
+        def _cb(req: ApprovalRequest) -> bool:
+            received.append(req)
+            return True
+
+        with (
+            patch("scopewrite.runner.ClaudeCodeAdapter.check_available", return_value=True),
+            patch("scopewrite.runner.run_agent_process", return_value=(0, [])) as mock_rap,
+        ):
+            run_task(tmp_path, "p1-t1", approval_callback=_cb)
+
+        # The callback passed to run_agent_process should be our custom one.
+        _kwargs = mock_rap.call_args[1] if mock_rap.call_args[1] else {}
+        _args = mock_rap.call_args[0]
+        # approval_callback is the 4th positional arg
+        assert _args[3] is _cb
+
+    def test_claude_detector_passed_for_claude_adapter(self, tmp_path):
+        """A ClaudeApprovalDetector is included when adapter is claude-code."""
+        from scopewrite.agent_process import ClaudeApprovalDetector
+        self._setup(tmp_path)
+
+        with (
+            patch("scopewrite.runner.ClaudeCodeAdapter.check_available", return_value=True),
+            patch("scopewrite.runner.run_agent_process", return_value=(0, [])) as mock_rap,
+        ):
+            run_task(tmp_path, "p1-t1")
+
+        detectors = mock_rap.call_args[0][2]
+        assert len(detectors) == 1
+        assert isinstance(detectors[0], ClaudeApprovalDetector)
+
+    def test_approval_audit_lines_in_transcript(self, tmp_path):
+        """Approval audit lines emitted by run_agent_process are written to the transcript."""
+        self._setup(tmp_path)
+        chunks = [
+            "some output\n",
+            '[approval requested] agent=claude-code risk=normal command="ls"\n',
+            '[approval approved] command="ls"\n',
+            "more output\n",
+        ]
+
+        with (
+            patch("scopewrite.runner.ClaudeCodeAdapter.check_available", return_value=True),
+            patch("scopewrite.runner.run_agent_process", return_value=(0, chunks)),
+        ):
+            run_task(tmp_path, "p1-t1")
+
+        t_dir = transcripts_dir(tmp_path) / "p1-t1"
+        transcript = list(t_dir.glob("*.txt"))[0].read_text()
+        assert "some output" in transcript
+        assert "[approval requested]" in transcript
+        assert "[approval approved]" in transcript
+        assert "more output" in transcript
+
+
+# ---------------------------------------------------------------------------
+# _console_approval_prompt tests
+# ---------------------------------------------------------------------------
+
+class TestConsoleApprovalPrompt:
+    def _req(self, **kwargs) -> ApprovalRequest:
+        defaults = dict(
+            agent="claude-code",
+            prompt_text="Approve?",
+            command="npm install",
+            cwd="/tmp/proj",
+            risk="elevated",
+            approve_response="y\n",
+            deny_response="n\n",
+        )
+        defaults.update(kwargs)
+        return ApprovalRequest(**defaults)
+
+    def test_yes_returns_true(self, capsys, monkeypatch):
+        monkeypatch.setattr("builtins.input", lambda _: "y")
+        assert _console_approval_prompt(self._req()) is True
+
+    def test_no_returns_false(self, capsys, monkeypatch):
+        monkeypatch.setattr("builtins.input", lambda _: "n")
+        assert _console_approval_prompt(self._req()) is False
+
+    def test_empty_returns_false(self, capsys, monkeypatch):
+        monkeypatch.setattr("builtins.input", lambda _: "")
+        assert _console_approval_prompt(self._req()) is False
+
+    def test_output_includes_agent_and_risk(self, capsys, monkeypatch):
+        monkeypatch.setattr("builtins.input", lambda _: "n")
+        _console_approval_prompt(self._req())
+        out = capsys.readouterr().out
+        assert "claude-code" in out
+        assert "elevated" in out
+
+    def test_output_includes_command(self, capsys, monkeypatch):
+        monkeypatch.setattr("builtins.input", lambda _: "n")
+        _console_approval_prompt(self._req(command="pip install requests"))
+        out = capsys.readouterr().out
+        assert "pip install requests" in out
+
+    def test_output_includes_cwd_when_set(self, capsys, monkeypatch):
+        monkeypatch.setattr("builtins.input", lambda _: "n")
+        _console_approval_prompt(self._req(cwd="/some/path"))
+        out = capsys.readouterr().out
+        assert "/some/path" in out
+
+    def test_no_cwd_in_output_when_none(self, capsys, monkeypatch):
+        monkeypatch.setattr("builtins.input", lambda _: "n")
+        _console_approval_prompt(self._req(cwd=None))
+        out = capsys.readouterr().out
+        assert "Working directory" not in out

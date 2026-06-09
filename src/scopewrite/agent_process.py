@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import json
 import queue
+import re
 import subprocess
 import threading
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Literal, Protocol, runtime_checkable
@@ -36,6 +38,160 @@ class ApprovalTimeoutError(RuntimeError):
 
 class UnknownPromptError(RuntimeError):
     """Raised when the process appears to request input that cannot be classified."""
+
+
+class RunTimeoutError(RuntimeError):
+    """Raised when the agent process exceeds its total run-time limit."""
+
+
+# ---------------------------------------------------------------------------
+# ClaudeApprovalDetector
+# ---------------------------------------------------------------------------
+
+_ELEVATED_TERMS: frozenset[str] = frozenset([
+    "sudo",
+    "rm -rf",
+    "chmod",
+    "chown",
+    "pip install",
+    "pip3 install",
+    "npm install",
+    "npm ci",
+    "apt-get",
+    "apt install",
+    "brew install",
+    "curl",
+    "wget",
+    "pkill",
+    "killall",
+    "dd ",
+    "mkfs",
+    "export ",
+    "> /",
+    ">> /",
+])
+
+# Conservative: requires both approval language AND visible choice markers.
+_APPROVAL_TEXT_RE = re.compile(
+    r"\b(?:allow|approve|permit)\b.*\b(?:command|script|bash|shell|tool)\b"
+    r"|\bDo you want to (?:run|allow|execute)\b"
+    r"|\bwants to run\b"
+    r"|\bClaude wants to\b",
+    re.IGNORECASE | re.DOTALL,
+)
+_CHOICE_RE = re.compile(
+    r"\[y/N\]|\[Y/n\]|\[yes/no\]"
+    r"|\[1\].*[Aa]llow"
+    r"|\bEnter \d\b",
+    re.IGNORECASE,
+)
+_BORDER_RE = re.compile(r"^[─═╔╗╚╝║│\s]*$")
+_CHOICE_LINE_RE = re.compile(r"^\s*[\[\(]|\[y/N\]|\[Y/n\]", re.IGNORECASE)
+
+
+def _classify_risk(command: str | None) -> Literal["normal", "elevated", "unknown"]:
+    if command is None:
+        return "unknown"
+    lower = command.lower()
+    for term in _ELEVATED_TERMS:
+        if term in lower:
+            return "elevated"
+    return "normal"
+
+
+def _extract_command_from_chunk(chunk: str) -> str | None:
+    """Extract the most likely command line from an approval prompt chunk.
+
+    Prefers indented lines (typical command display), then falls back to any
+    non-meta, non-approval-language line.
+    """
+    lines = chunk.splitlines()
+
+    # First pass: prefer indented lines (Claude Code typically indents the command)
+    for line in lines:
+        if line and line[0] in (" ", "\t"):
+            stripped = line.strip()
+            if stripped and not _choice_line_looks_like_meta(stripped):
+                return stripped
+
+    # Second pass: first non-meta, non-approval-language line
+    for line in lines:
+        stripped = line.strip()
+        if not stripped:
+            continue
+        if _choice_line_looks_like_meta(stripped):
+            continue
+        if _BORDER_RE.match(stripped):
+            continue
+        if stripped.endswith("?") or stripped.endswith(":"):
+            continue
+        if _APPROVAL_TEXT_RE.search(stripped):
+            continue
+        if len(stripped) >= 2:
+            return stripped
+    return None
+
+
+def _choice_line_looks_like_meta(line: str) -> bool:
+    if _CHOICE_LINE_RE.match(line):
+        return True
+    if re.search(r"\[y/N\]|\[Y/n\]|\[1\]|\[2\]|\[3\]", line, re.IGNORECASE):
+        return True
+    return False
+
+
+class ClaudeApprovalDetector:
+    """Detects Claude Code command-approval prompts from text output and structured events."""
+
+    agent = "claude-code"
+
+    _PERMISSION_EVENT_TYPES: frozenset[str] = frozenset({"permission_request", "approve_or_deny"})
+
+    def inspect_output(self, chunk: str) -> ApprovalRequest | None:
+        """Conservative text-pattern detection: requires both approval language and choices."""
+        if not _APPROVAL_TEXT_RE.search(chunk):
+            return None
+        if not _CHOICE_RE.search(chunk):
+            return None
+
+        command = _extract_command_from_chunk(chunk)
+        risk = _classify_risk(command)
+        approve_resp, deny_resp = self._detect_response_pair(chunk)
+
+        return ApprovalRequest(
+            agent="claude-code",
+            prompt_text=chunk.strip(),
+            command=command,
+            cwd=None,
+            risk=risk,
+            approve_response=approve_resp,
+            deny_response=deny_resp,
+        )
+
+    def inspect_event(self, event: dict[str, Any]) -> ApprovalRequest | None:
+        """Detect structured Claude Code permission events from stream-json output."""
+        if event.get("type") not in self._PERMISSION_EVENT_TYPES:
+            return None
+
+        command = event.get("command") or (event.get("tool_input") or {}).get("command")
+        cwd = event.get("cwd")
+        risk = _classify_risk(command)
+
+        return ApprovalRequest(
+            agent="claude-code",
+            prompt_text=str(event),
+            command=command,
+            cwd=cwd,
+            risk=risk,
+            approve_response="1\n",
+            deny_response="3\n",
+        )
+
+    @staticmethod
+    def _detect_response_pair(chunk: str) -> tuple[str, str]:
+        if re.search(r"\[1\].*[Aa]llow", chunk) and re.search(r"\[3\].*[Dd]eny", chunk):
+            return "1\n", "3\n"
+        return "y\n", "n\n"
 
 
 def _stdout_reader(proc: subprocess.Popen[bytes], chunk_queue: queue.Queue[bytes | None]) -> None:
@@ -109,6 +265,8 @@ def run_agent_process(
     approval_prompt_timeout_seconds: int = 300,
     approval_unknown_prompt_policy: Literal["fail", "wait"] = "fail",
     approval_default_response: Literal["deny", "approve"] = "deny",
+    output_callback: Callable[[str], None] | None = None,
+    run_timeout_seconds: int | None = None,
 ) -> tuple[int, list[str]]:
     """
     Run an agent subprocess with an optional stdin bridge for approval prompts.
@@ -140,9 +298,22 @@ def run_agent_process(
     chunks: list[str] = []
     buf = ""  # partial-line accumulator
     early_exit = False
+    run_timed_out = [False]
+
+    if run_timeout_seconds is not None:
+        def _run_timeout_watcher() -> None:
+            time.sleep(run_timeout_seconds)
+            if proc.poll() is None:
+                _terminate_process(proc)
+                run_timed_out[0] = True
+
+        _timer = threading.Thread(target=_run_timeout_watcher, daemon=True)
+        _timer.start()
 
     def _add_chunk(text: str) -> None:
         chunks.append(text)
+        if output_callback is not None:
+            output_callback(text)
 
     def _flush_stdin(text: str) -> None:
         if proc.stdin and not proc.stdin.closed:
@@ -284,6 +455,9 @@ def run_agent_process(
 
     if timeout_error is not None:
         raise timeout_error
+
+    if run_timed_out[0]:
+        raise RunTimeoutError(f"Agent timed out after {run_timeout_seconds}s")
 
     return proc.returncode, chunks
 
