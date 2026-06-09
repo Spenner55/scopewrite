@@ -1,0 +1,320 @@
+"""CLI integration tests via typer.testing.CliRunner.
+
+Covers:
+- Success paths for list/status commands inside a real project
+- Global config isolation (no writes to real ~/.scopewrite/)
+- Invalid generator flag combinations
+- Project root discovery from nested directories
+"""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+import pytest
+from typer.testing import CliRunner
+
+from scopewrite.cli import app
+from scopewrite.db.schema import connect, init_db
+from scopewrite.planner import PlanPhase, PlanTask, save_plan
+from scopewrite.state import STATE_DIR, ProjectProfile, init_project_state
+
+runner = CliRunner()
+
+
+# ---- Fixtures ---------------------------------------------------------------
+
+
+@pytest.fixture()
+def fake_global_config(tmp_path, monkeypatch):
+    """Redirect ensure_global_config writes away from the real ~/.scopewrite/."""
+    fake_dir = tmp_path / "_global" / ".scopewrite"
+    fake_file = fake_dir / "config.yml"
+    monkeypatch.setattr("scopewrite.config.GLOBAL_CONFIG_DIR", fake_dir)
+    monkeypatch.setattr("scopewrite.config.GLOBAL_CONFIG_FILE", fake_file)
+    return fake_dir, fake_file
+
+
+@pytest.fixture()
+def project_root(tmp_path, fake_global_config):
+    """Minimal initialized ScopeWrite project in a temp directory."""
+    profile = ProjectProfile(name="testapp", stack="react-express-postgres")
+    init_project_state(tmp_path, profile)
+    return tmp_path
+
+
+@pytest.fixture()
+def project_with_plan(project_root):
+    """Project with a two-task plan saved to DB."""
+    phases = [
+        PlanPhase(
+            id="p1",
+            title="Foundation",
+            tasks=[
+                PlanTask(id="p1-t1", title="Bootstrap project"),
+                PlanTask(id="p1-t2", title="Add auth"),
+            ],
+        )
+    ]
+    save_plan(project_root, phases)
+    return project_root
+
+
+def _invoke(directory: Path, *args: str, **kwargs) -> object:
+    """Invoke the CLI from *directory* and restore cwd afterwards."""
+    original = os.getcwd()
+    os.chdir(directory)
+    try:
+        return runner.invoke(app, list(args), **kwargs)
+    finally:
+        os.chdir(original)
+
+
+# ---- Global config isolation ------------------------------------------------
+
+
+class TestGlobalConfigIsolation:
+    def test_cli_writes_to_fake_dir_not_real_home(self, tmp_path, fake_global_config):
+        fake_dir, fake_file = fake_global_config
+        result = runner.invoke(app, ["templates", "list"])
+        assert result.exit_code == 0
+        assert fake_file.exists(), "ensure_global_config should create config in the fake dir"
+
+    def test_fake_dir_is_under_tmp_path(self, tmp_path, fake_global_config):
+        fake_dir, _ = fake_global_config
+        assert str(fake_dir).startswith(str(tmp_path))
+
+
+# ---- templates list / show --------------------------------------------------
+
+
+class TestTemplatesCLI:
+    def test_templates_list_exits_0(self, fake_global_config):
+        result = runner.invoke(app, ["templates", "list"])
+        assert result.exit_code == 0
+
+    def test_templates_list_contains_preset_id(self, fake_global_config):
+        result = runner.invoke(app, ["templates", "list"])
+        assert "react-express-postgres" in result.output
+
+    def test_templates_show_valid_preset_exits_0(self, fake_global_config):
+        result = runner.invoke(app, ["templates", "show", "react-express-postgres"])
+        assert result.exit_code == 0
+
+    def test_templates_show_valid_preset_contains_details(self, fake_global_config):
+        result = runner.invoke(app, ["templates", "show", "react-express-postgres"])
+        assert "react-express-postgres" in result.output
+
+    def test_templates_show_unknown_preset_exits_1(self, fake_global_config):
+        result = runner.invoke(app, ["templates", "show", "no-such-preset"])
+        assert result.exit_code == 1
+        assert "Unknown preset" in result.output
+
+
+# ---- init -------------------------------------------------------------------
+
+
+class TestInitCLI:
+    def test_init_already_initialized_exits_0(self, project_root):
+        """Re-running init on an initialized project should be a no-op."""
+        result = _invoke(project_root, "init")
+        assert result.exit_code == 0
+        assert "already initialized" in result.output
+
+    def test_init_aborted_by_user_exits_0(self, tmp_path, fake_global_config):
+        result = _invoke(tmp_path, "init", "--name", "myapp", input="n\n")
+        assert result.exit_code == 0
+        assert "Aborted" in result.output
+        assert not (tmp_path / STATE_DIR).exists()
+
+    def test_init_confirmed_creates_state_dir(self, tmp_path, fake_global_config, monkeypatch):
+        monkeypatch.setattr(
+            "scopewrite.commands.init.subprocess.run",
+            lambda *a, **kw: type("R", (), {"returncode": 0, "stderr": ""})(),
+        )
+        result = _invoke(tmp_path, "init", "--name", "myapp", input="y\n")
+        assert result.exit_code == 0
+        assert (tmp_path / STATE_DIR).is_dir()
+        assert "ScopeWrite initialized" in result.output
+
+
+# ---- status -----------------------------------------------------------------
+
+
+class TestStatusCLI:
+    def test_status_outside_project_warns(self, tmp_path, fake_global_config):
+        result = _invoke(tmp_path, "status")
+        assert result.exit_code == 0
+        assert "No ScopeWrite project found" in result.output
+
+    def test_status_inside_project_shows_name(self, project_root):
+        result = _invoke(project_root, "status")
+        assert result.exit_code == 0
+        assert "testapp" in result.output
+
+    def test_status_inside_project_shows_stack(self, project_root):
+        result = _invoke(project_root, "status")
+        assert "react-express-postgres" in result.output
+
+
+# ---- blueprint list ---------------------------------------------------------
+
+
+class TestBlueprintListCLI:
+    def test_blueprint_list_exits_0(self, project_root):
+        result = _invoke(project_root, "blueprint", "list")
+        assert result.exit_code == 0
+
+    def test_blueprint_list_shows_not_generated_state(self, project_root):
+        result = _invoke(project_root, "blueprint", "list")
+        assert "not generated" in result.output
+
+    def test_blueprint_list_shows_approved_blueprint(self, project_root):
+        bp_path = project_root / STATE_DIR / "blueprints" / "product.md"
+        bp_path.write_text("# Product\n")
+        conn = connect(project_root)
+        conn.execute(
+            "INSERT INTO blueprints (name, path, approved, approved_at)"
+            " VALUES (?, ?, 1, datetime('now'))",
+            ("product.md", str(bp_path)),
+        )
+        conn.commit()
+        conn.close()
+        result = _invoke(project_root, "blueprint", "list")
+        assert result.exit_code == 0
+        assert "approved" in result.output
+
+
+# ---- plan list --------------------------------------------------------------
+
+
+class TestPlanListCLI:
+    def test_plan_list_no_plan_exits_0(self, project_root):
+        result = _invoke(project_root, "plan", "list")
+        assert result.exit_code == 0
+
+    def test_plan_list_no_plan_shows_message(self, project_root):
+        result = _invoke(project_root, "plan", "list")
+        assert "No plan found" in result.output
+
+    def test_plan_list_with_plan_shows_phases(self, project_with_plan):
+        result = _invoke(project_with_plan, "plan", "list")
+        assert result.exit_code == 0
+        assert "p1" in result.output
+        assert "Foundation" in result.output
+
+    def test_plan_list_with_plan_shows_tasks(self, project_with_plan):
+        result = _invoke(project_with_plan, "plan", "list")
+        assert "p1-t1" in result.output
+        assert "Bootstrap project" in result.output
+
+
+# ---- prompts list -----------------------------------------------------------
+
+
+class TestPromptsListCLI:
+    def test_prompts_list_exits_0(self, project_root):
+        result = _invoke(project_root, "prompts", "list")
+        assert result.exit_code == 0
+
+    def test_prompts_list_empty_shows_message(self, project_root):
+        result = _invoke(project_root, "prompts", "list")
+        assert "No prompts generated yet" in result.output
+
+
+# ---- run list ---------------------------------------------------------------
+
+
+class TestRunListCLI:
+    def test_run_list_exits_0(self, project_root):
+        result = _invoke(project_root, "run", "list")
+        assert result.exit_code == 0
+
+    def test_run_list_empty_shows_message(self, project_root):
+        result = _invoke(project_root, "run", "list")
+        assert "No runs yet" in result.output
+
+
+# ---- validate list ----------------------------------------------------------
+
+
+class TestValidateListCLI:
+    def test_validate_list_exits_0(self, project_root):
+        result = _invoke(project_root, "validate", "list")
+        assert result.exit_code == 0
+
+    def test_validate_list_empty_shows_message(self, project_root):
+        result = _invoke(project_root, "validate", "list")
+        assert "No validations yet" in result.output
+
+
+# ---- commit list ------------------------------------------------------------
+
+
+class TestCommitListCLI:
+    def test_commit_list_exits_0(self, project_root):
+        result = _invoke(project_root, "commit", "list")
+        assert result.exit_code == 0
+
+    def test_commit_list_empty_shows_message(self, project_root):
+        result = _invoke(project_root, "commit", "list")
+        assert "No commits yet" in result.output
+
+
+# ---- invalid flag combinations ----------------------------------------------
+
+
+class TestInvalidGeneratorFlags:
+    def test_blueprint_generate_claude_and_codex_exits_1(self, tmp_path, fake_global_config):
+        result = _invoke(tmp_path, "blueprint", "generate", "--claude", "--codex")
+        assert result.exit_code == 1
+        assert "only one of" in result.output
+
+    def test_blueprint_generate_all_three_exits_1(self, tmp_path, fake_global_config):
+        result = _invoke(tmp_path, "blueprint", "generate", "--claude", "--codex", "--ollama")
+        assert result.exit_code == 1
+        assert "only one of" in result.output
+
+    def test_plan_generate_claude_and_ollama_exits_1(self, tmp_path, fake_global_config):
+        result = _invoke(tmp_path, "plan", "generate", "--claude", "--ollama")
+        assert result.exit_code == 1
+        assert "only one of" in result.output
+
+    def test_plan_generate_codex_and_ollama_exits_1(self, tmp_path, fake_global_config):
+        result = _invoke(tmp_path, "plan", "generate", "--codex", "--ollama")
+        assert result.exit_code == 1
+        assert "only one of" in result.output
+
+
+# ---- nested directory project root discovery --------------------------------
+
+
+class TestNestedDirectoryInsideProject:
+    def test_blueprint_list_from_two_levels_deep(self, project_root):
+        nested = project_root / "src" / "components"
+        nested.mkdir(parents=True)
+        result = _invoke(nested, "blueprint", "list")
+        assert result.exit_code == 0
+        assert "Not inside a ScopeWrite project" not in result.output
+
+    def test_plan_list_from_nested_dir_finds_plan(self, project_with_plan):
+        nested = project_with_plan / "src"
+        nested.mkdir()
+        result = _invoke(nested, "plan", "list")
+        assert result.exit_code == 0
+        assert "Foundation" in result.output
+
+    def test_status_from_three_levels_deep(self, project_root):
+        nested = project_root / "a" / "b" / "c"
+        nested.mkdir(parents=True)
+        result = _invoke(nested, "status")
+        assert result.exit_code == 0
+        assert "testapp" in result.output
+
+    def test_commit_list_from_nested_dir(self, project_root):
+        nested = project_root / "nested"
+        nested.mkdir()
+        result = _invoke(nested, "commit", "list")
+        assert result.exit_code == 0
+        assert "No commits yet" in result.output
