@@ -107,6 +107,12 @@ class TestGitStatusDetailed:
             summary = git_status_detailed(tmp_path)
         assert ".scopewrite/transcripts/p1-t1/run.txt" in summary.local_state_files()
 
+    def test_detects_prompt_file_as_local_state(self, tmp_path):
+        _setup_project(tmp_path)
+        with patch("subprocess.run", return_value=_mock_run("?? .scopewrite/prompts/p1/p1-t1.md\n")):
+            summary = git_status_detailed(tmp_path)
+        assert ".scopewrite/prompts/p1/p1-t1.md" in summary.local_state_files()
+
     def test_normal_files_not_flagged_as_local_state(self, tmp_path):
         _setup_project(tmp_path)
         with patch("subprocess.run", return_value=_mock_run("M  src/foo.py\n")):

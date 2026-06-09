@@ -1,8 +1,15 @@
 node_modules/
 dist/
+build/
 .env
 *.log
 .DS_Store
 .vscode/
 coverage/
 prisma/migrations/
+
+# ScopeWrite local execution state — do not commit
+# Source-controlled planning artifacts (.scopewrite/blueprints/, plan.yml, intake.yml) are kept.
+.scopewrite/state.db
+.scopewrite/transcripts/
+.scopewrite/prompts/

@@ -213,3 +213,54 @@ def test_create_project_accepts_empty_existing_dir(tmp_path):
 
     assert project == target
     assert (project / "README.md").exists()
+
+
+def test_scaffolded_gitignore_covers_local_state(tmp_path):
+    """Generated .gitignore must ignore ScopeWrite execution state and common build outputs."""
+    project = create_project(
+        name="gitignore-check",
+        idea="Gitignore coverage test",
+        stack_id="react-express-postgres",
+        auth_mode="none",
+        billing_mode="none",
+        app_size="tiny_demo",
+        parent_dir=tmp_path,
+    )
+    gitignore = (project / ".gitignore").read_text()
+    required_entries = [
+        "node_modules/",
+        "dist/",
+        ".env",
+        ".scopewrite/state.db",
+        ".scopewrite/transcripts/",
+        ".scopewrite/prompts/",
+    ]
+    for entry in required_entries:
+        assert entry in gitignore, f".gitignore missing required entry: {entry!r}"
+
+
+def test_scaffolded_gitignore_does_not_ignore_planning_artifacts(tmp_path):
+    """Blueprints and plan.yml are source-controlled; they must not be gitignored."""
+    project = create_project(
+        name="gitignore-artifacts",
+        idea="Planning artifact test",
+        stack_id="react-express-postgres",
+        auth_mode="none",
+        billing_mode="none",
+        app_size="tiny_demo",
+        parent_dir=tmp_path,
+    )
+    gitignore_patterns = {
+        line.strip()
+        for line in (project / ".gitignore").read_text().splitlines()
+        if line.strip() and not line.startswith("#")
+    }
+    # These planning artifacts should NOT appear as gitignore patterns.
+    should_not_be_ignored = [
+        ".scopewrite/blueprints",
+        ".scopewrite/blueprints/",
+        ".scopewrite/plan.yml",
+        ".scopewrite/intake.yml",
+    ]
+    for entry in should_not_be_ignored:
+        assert entry not in gitignore_patterns, f".gitignore should not ignore planning artifact: {entry!r}"

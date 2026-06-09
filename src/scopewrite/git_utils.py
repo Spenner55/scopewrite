@@ -13,7 +13,12 @@ from typing import Any, Optional
 from scopewrite.db.schema import connect
 
 # Paths that should not land in a commit without deliberate intent.
-_LOCAL_STATE_GLOBS = (".scopewrite/state.db", ".scopewrite/transcripts/")
+# blueprints/, plan.yml, and intake.yml are source-controlled planning artifacts.
+_LOCAL_STATE_GLOBS = (
+    ".scopewrite/state.db",
+    ".scopewrite/transcripts/",
+    ".scopewrite/prompts/",
+)
 
 
 @dataclass
