@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any, Literal, Optional
 
 import yaml
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from scopewrite.defaults import (
     BLUEPRINT_GENERATOR,
@@ -43,6 +43,19 @@ class AgentConfig(BaseModel):
 
     # Max transcript file size in bytes before truncation
     transcript_max_bytes: int = 5_000_000
+
+    # Approval bridge: interactive stdin bridge for agent command-approval prompts
+    approval_bridge_enabled: bool = True
+    approval_prompt_timeout_seconds: int = 300
+    approval_unknown_prompt_policy: Literal["fail", "wait"] = "fail"
+    approval_default_response: Literal["deny", "approve"] = "deny"
+
+    @field_validator("approval_prompt_timeout_seconds")
+    @classmethod
+    def _positive_timeout(cls, v: int) -> int:
+        if v <= 0:
+            raise ValueError("approval_prompt_timeout_seconds must be positive")
+        return v
 
     # Tool configuration
     claude_code_cmd: str = "claude"

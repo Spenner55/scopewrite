@@ -3,7 +3,10 @@
 from pathlib import Path
 import tempfile
 
-from scopewrite.config import load_config, ScopeWriteConfig
+import pytest
+from pydantic import ValidationError
+
+from scopewrite.config import load_config, AgentConfig, ScopeWriteConfig
 
 
 def test_default_config():
@@ -34,3 +37,33 @@ def test_unknown_config_keys_ignored(tmp_path):
     )
     cfg = load_config(tmp_path)
     assert isinstance(cfg, ScopeWriteConfig)
+
+
+def test_approval_bridge_defaults():
+    with tempfile.TemporaryDirectory() as tmp:
+        cfg = load_config(Path(tmp))
+    assert cfg.agent.approval_bridge_enabled is True
+    assert cfg.agent.approval_prompt_timeout_seconds == 300
+    assert cfg.agent.approval_unknown_prompt_policy == "fail"
+    assert cfg.agent.approval_default_response == "deny"
+
+
+def test_approval_bridge_project_override(tmp_path):
+    (tmp_path / ".scopewrite").mkdir()
+    (tmp_path / ".scopewrite" / "config.yml").write_text(
+        "agent:\n  approval_bridge_enabled: false\n  approval_prompt_timeout_seconds: 60\n"
+    )
+    cfg = load_config(tmp_path)
+    assert cfg.agent.approval_bridge_enabled is False
+    assert cfg.agent.approval_prompt_timeout_seconds == 60
+    assert cfg.agent.approval_default_response == "deny"  # not overridden
+
+
+def test_approval_bridge_timeout_zero_invalid():
+    with pytest.raises(ValidationError):
+        AgentConfig(approval_prompt_timeout_seconds=0)
+
+
+def test_approval_bridge_timeout_negative_invalid():
+    with pytest.raises(ValidationError):
+        AgentConfig(approval_prompt_timeout_seconds=-10)
