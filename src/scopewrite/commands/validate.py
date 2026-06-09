@@ -10,6 +10,7 @@ from scopewrite import console as c
 from scopewrite.commands._helpers import require_project_root
 from scopewrite.console import console
 from scopewrite.config import load_config
+from scopewrite.tasks import load_task
 from scopewrite.validator import list_validations, validate_task
 
 
@@ -18,41 +19,68 @@ def cmd_validate_run(task_id: Optional[str], cmd: Optional[str]) -> None:
     project_root = require_project_root()
 
     cfg = load_config(project_root)
-    if not cmd:
-        cmd = cfg.validation.cmd
+    effective_task_id = task_id or "global"
+    commands = _resolve_validation_commands(
+        project_root,
+        task_id=task_id,
+        explicit_cmd=cmd,
+        config_cmd=cfg.validation.cmd,
+    )
 
-    if not cmd:
+    if not commands:
         c.error(
             "No validation command specified.\n"
-            "Pass --cmd 'npm test' or set validation.cmd in .scopewrite/config.yml"
+            "Pass --cmd 'npm test', add validation_commands to the task YAML, "
+            "or set validation.cmd in .scopewrite/config.yml"
         )
         raise typer.Exit(1)
 
-    effective_task_id = task_id or "global"
-
     c.rule(f"Validating: {effective_task_id}")
-    console.print(f"  [dim]Command:[/dim] {cmd}")
+    label = "Command" if len(commands) == 1 else "Commands"
+    console.print(f"  [dim]{label}:[/dim]")
+    for command in commands:
+        console.print(f"    {command}")
     console.print()
 
-    try:
-        exit_code = validate_task(
-            project_root,
-            effective_task_id,
-            cmd,
-            timeout_seconds=cfg.validation.timeout_seconds,
-            max_output_bytes=cfg.validation.max_output_bytes,
-            shell=cfg.validation.shell,
-        )
-    except RuntimeError as exc:
-        c.error(str(exc))
-        raise typer.Exit(1) from exc
+    for command in commands:
+        try:
+            exit_code = validate_task(
+                project_root,
+                effective_task_id,
+                command,
+                timeout_seconds=cfg.validation.timeout_seconds,
+                max_output_bytes=cfg.validation.max_output_bytes,
+                shell=cfg.validation.shell,
+            )
+        except RuntimeError as exc:
+            c.error(str(exc))
+            raise typer.Exit(1) from exc
 
-    console.print()
-    if exit_code == 0:
-        c.success("Validation passed.")
-    else:
-        c.error(f"Validation failed (exit {exit_code}).")
-        raise typer.Exit(exit_code)
+        console.print()
+        if exit_code != 0:
+            c.error(f"Validation failed (exit {exit_code}).")
+            raise typer.Exit(exit_code)
+
+    c.success("Validation passed.")
+
+
+def _resolve_validation_commands(
+    project_root,
+    *,
+    task_id: Optional[str],
+    explicit_cmd: Optional[str],
+    config_cmd: str,
+) -> list[str]:
+    """Resolve the commands `sw validate run` should execute, in precedence order."""
+    if explicit_cmd:
+        return [explicit_cmd]
+
+    if task_id:
+        task = load_task(project_root, task_id)
+        if task and task.validation_commands:
+            return [cmd for cmd in task.validation_commands if cmd]
+
+    return [config_cmd] if config_cmd else []
 
 
 def cmd_validate_list() -> None:

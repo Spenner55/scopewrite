@@ -17,10 +17,11 @@ import pytest
 from typer.testing import CliRunner
 
 from scopewrite.cli import app
-from scopewrite.config import SafetyConfig, ScopeWriteConfig
+from scopewrite.config import SafetyConfig, ScopeWriteConfig, ValidationConfig
 from scopewrite.db.schema import connect
 from scopewrite.planner import PlanPhase, PlanTask, save_plan
 from scopewrite.state import STATE_DIR, ProjectProfile, init_project_state
+from scopewrite.tasks import TaskFile, save_task
 
 runner = CliRunner()
 
@@ -249,6 +250,105 @@ class TestValidateListCLI:
     def test_validate_list_empty_shows_message(self, project_root):
         result = _invoke(project_root, "validate", "list")
         assert "No validations yet" in result.output
+
+
+class TestValidateRunCLI:
+    def test_validate_run_uses_task_validation_commands_by_default(
+        self, project_root, monkeypatch
+    ):
+        save_task(
+            project_root,
+            TaskFile(
+                id="p1-t1",
+                phase_id="p1",
+                title="Bootstrap project",
+                validation_commands=["python3 --version", "python3 -V"],
+            ),
+        )
+        commands = []
+
+        def _capture_validate_task(_root, _task_id, command, **_kwargs):
+            commands.append(command)
+            return 0
+
+        monkeypatch.setattr("scopewrite.commands.validate.validate_task", _capture_validate_task)
+
+        result = _invoke(project_root, "validate", "run", "p1-t1")
+
+        assert result.exit_code == 0
+        assert commands == ["python3 --version", "python3 -V"]
+
+    def test_validate_run_explicit_cmd_overrides_task_commands(
+        self, project_root, monkeypatch
+    ):
+        save_task(
+            project_root,
+            TaskFile(
+                id="p1-t1",
+                phase_id="p1",
+                title="Bootstrap project",
+                validation_commands=["python3 --version"],
+            ),
+        )
+        commands = []
+
+        def _capture_validate_task(_root, _task_id, command, **_kwargs):
+            commands.append(command)
+            return 0
+
+        monkeypatch.setattr("scopewrite.commands.validate.validate_task", _capture_validate_task)
+
+        result = _invoke(project_root, "validate", "run", "p1-t1", "--cmd", "python3 -V")
+
+        assert result.exit_code == 0
+        assert commands == ["python3 -V"]
+
+    def test_validate_run_falls_back_to_config_when_task_has_no_commands(
+        self, project_root, monkeypatch
+    ):
+        save_task(
+            project_root,
+            TaskFile(id="p1-t1", phase_id="p1", title="Bootstrap project"),
+        )
+        cfg = ScopeWriteConfig(validation=ValidationConfig(cmd="python3 --version"))
+        commands = []
+
+        def _capture_validate_task(_root, _task_id, command, **_kwargs):
+            commands.append(command)
+            return 0
+
+        monkeypatch.setattr("scopewrite.commands.validate.load_config", lambda root: cfg)
+        monkeypatch.setattr("scopewrite.commands.validate.validate_task", _capture_validate_task)
+
+        result = _invoke(project_root, "validate", "run", "p1-t1")
+
+        assert result.exit_code == 0
+        assert commands == ["python3 --version"]
+
+    def test_validate_run_stops_after_first_failed_task_command(
+        self, project_root, monkeypatch
+    ):
+        save_task(
+            project_root,
+            TaskFile(
+                id="p1-t1",
+                phase_id="p1",
+                title="Bootstrap project",
+                validation_commands=["python3 --version", "python3 -V"],
+            ),
+        )
+        commands = []
+
+        def _capture_validate_task(_root, _task_id, command, **_kwargs):
+            commands.append(command)
+            return 7
+
+        monkeypatch.setattr("scopewrite.commands.validate.validate_task", _capture_validate_task)
+
+        result = _invoke(project_root, "validate", "run", "p1-t1")
+
+        assert result.exit_code == 7
+        assert commands == ["python3 --version"]
 
 
 # ---- commit list ------------------------------------------------------------

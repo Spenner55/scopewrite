@@ -13,7 +13,7 @@ sw init -> sw scan -> sw task create -> sw task approve -> sw prompt generate ->
 sw run task --adapter fake -> sw validate run -> sw audit run -> sw commit-msg -> sw pr-desc
 ```
 
-The remaining issues are not broad missing modules anymore. They are integration and gate-enforcement gaps around task approval, task validation defaults, audit coverage of untracked files, and audit-before-commit semantics.
+The remaining issues are not broad missing modules anymore. They are integration and gate-enforcement gaps around task approval, audit coverage of untracked files, and audit-before-commit semantics.
 
 ## Implemented MVP Requirements
 
@@ -26,7 +26,7 @@ The remaining issues are not broad missing modules anymore. They are integration
 | Prompt generation from task files | Complete | `src/scopewrite/prompt_gen.py` builds prompts from `TaskFile` data when present and falls back to plan tasks. |
 | Fake and manual adapters | Complete | `src/scopewrite/runner.py` includes `fake` and `manual` adapters, records transcripts, and falls back to manual export when a real agent is missing. |
 | Reusable command permission policy | Complete | `src/scopewrite/permission_policy.py` classifies commands as allow/ask/block; validation enforces it in `src/scopewrite/validator.py`. |
-| Validation result artifacts | Complete | Validation writes JSON artifacts under `.scopewrite/validations/<task-id>/` and records them in SQLite/history. |
+| Validation result artifacts | Complete | Validation writes JSON artifacts under `.scopewrite/validations/<task-id>/`, records them in SQLite/history, and `sw validate run <task-id>` uses task YAML validation commands by default. |
 | Audit artifacts and verdicts | Mostly complete | `src/scopewrite/audit.py` writes JSON and Markdown audit artifacts with deterministic verdicts. |
 | Forbidden/sensitive change detection | Mostly complete | `src/scopewrite/change_detector.py` checks forbidden and sensitive tracked/staged diffs. |
 | Non-mutating commit message generation | Complete | `src/scopewrite/commit_msg.py` writes `.scopewrite/commit-messages/<task-id>.txt` and does not stage or commit. |
@@ -49,17 +49,22 @@ Impact: the first-class task approval command is informational rather than a rea
 
 Recommended fix: before execution, load `.scopewrite/tasks/<task-id>.yml` and reject unless `approved: true`, except when `safety.require_task_approval` is explicitly disabled.
 
-### 2. Task-level validation commands are not used by `sw validate run`
+### 2. Task-level validation commands are used by `sw validate run`
 
-Task files can contain `validation_commands`, and `sw task create` populates them from scan results. However, `sw validate run <task-id>` ignores the task file when `--cmd` is omitted and only uses `validation.cmd` from config.
+Status: complete as of 2026-06-09.
+
+Task files can contain `validation_commands`, and `sw task create` populates them from scan results. `sw validate run <task-id>` now resolves commands in this order:
+
+1. Explicit `--cmd`.
+2. Task YAML `validation_commands`.
+3. `validation.cmd` from `.scopewrite/config.yml`.
+
+When a task provides multiple validation commands, they run in order and stop on the first failing command.
 
 Evidence:
 
-- `src/scopewrite/commands/validate.py:20` to `src/scopewrite/commands/validate.py:29` falls back only to `cfg.validation.cmd`.
-
-Impact: the expected loop requires either manual `--cmd` input or project config, even after scan populated the task YAML.
-
-Recommended fix: when `task_id` is provided and `--cmd` is omitted, load task validation commands and run them in order. Fall back to project config only when the task has none.
+- `src/scopewrite/commands/validate.py` loads task YAML through `load_task` and resolves validation commands before falling back to config.
+- `tests/test_cli_integration.py::TestValidateRunCLI` covers task-command defaulting, explicit `--cmd` precedence, config fallback, and stopping on failure.
 
 ### 3. Audit change detection misses untracked files
 
@@ -144,10 +149,10 @@ Type checking could not be verified in the active shell because `mypy` is not in
 
 The MVP should be considered functionally demoable but not complete.
 
-All major MVP modules and commands now exist, and the nominal safe local flow works in test coverage. To call the MVP complete, finish the four gate/integration gaps above and get verification green:
+All major MVP modules and commands now exist, and the nominal safe local flow works in test coverage. To call the MVP complete, finish the unresolved gate/integration gaps above and get verification green:
 
 1. Enforce task-file approval before `sw run task`.
-2. Make `sw validate run <task-id>` use task validation commands by default.
+2. Make `sw validate run <task-id>` use task validation commands by default. Complete.
 3. Include untracked files in audit change detection.
 4. Enforce `audit_before_commit_required` before `commit-msg` and `pr-desc`.
 5. Fix the failing scanner test and lint errors; make `mypy` runnable through project tooling or the active environment.
