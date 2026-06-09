@@ -1,0 +1,427 @@
+# ScopeWrite
+
+ScopeWrite is a local-first CLI foreman for planning, scaffolding, running, validating, auditing, and committing AI-assisted SaaS demo work.
+
+It stores project state in the repo it manages, keeps human-readable planning artifacts on disk, and puts approval gates around the parts of the workflow that can change code or create commits.
+
+## What It Does
+
+- Creates new demo applications from stack presets.
+- Initializes ScopeWrite state in an existing repository.
+- Generates product and technical blueprints from an app idea.
+- Turns approved blueprints into an implementation plan.
+- Creates first-class task YAML files and task prompts.
+- Runs tasks through agent adapters such as Claude Code, Codex, manual export, or a fake offline adapter.
+- Records transcripts, validation results, audit reports, lifecycle history, commit messages, and PR descriptions.
+- Provides guarded commit flow with explicit user approval.
+
+## Requirements
+
+- Python 3.11+
+- Git
+- Optional: Node.js and npm for the React/Express preset
+- Optional: Ollama for local blueprint, plan, branch, and commit-message generation
+- Optional: Claude Code CLI or Codex CLI for real agent execution
+- Optional: `ANTHROPIC_API_KEY` when using `sw blueprint generate --claude` or `sw plan generate --claude`
+
+Check your environment with:
+
+```bash
+sw doctor
+```
+
+## Installation
+
+From this repository:
+
+```bash
+python3 -m pip install -e .
+```
+
+This installs the `sw` command:
+
+```bash
+sw --help
+```
+
+For development, this project also defines Hatch commands:
+
+```bash
+hatch run test
+hatch run lint
+hatch run typecheck
+```
+
+## Quick Start
+
+Create a new app with the guided flow:
+
+```bash
+sw new
+```
+
+Or scaffold the ready full-stack preset directly:
+
+```bash
+sw scaffold --name demo-app --stack react-express-postgres
+cd demo-app
+sw status
+```
+
+The currently scaffoldable preset is:
+
+```text
+react-express-postgres
+```
+
+It creates a React/Vite frontend, Express/TypeScript backend, PostgreSQL/Prisma schema, starter docs, Git repository, and `.scopewrite/` project state.
+
+Browse presets with:
+
+```bash
+sw templates list
+sw templates show react-express-postgres
+```
+
+## Use ScopeWrite On An Existing Repo
+
+From the repository root:
+
+```bash
+sw init --name my-project --stack react-express-postgres
+sw scan
+sw status
+```
+
+`sw init` creates `.scopewrite/`, writes safe project defaults, and initializes Git if needed. `sw scan` detects stack files, languages, frameworks, package manager, Git root, and likely validation commands.
+
+## Standard Workflow
+
+### 1. Generate Blueprints
+
+Blueprint generation reads `.scopewrite/intake.yml`, which is created by `sw new` and `sw scaffold`.
+
+```bash
+sw blueprint generate
+sw blueprint list
+```
+
+By default, ScopeWrite uses local Ollama for blueprint generation. You can override the generator for a single run:
+
+```bash
+sw blueprint generate --ollama
+sw blueprint generate --claude
+sw blueprint generate --codex
+```
+
+Review the generated files in `.scopewrite/blueprints/`, then approve them:
+
+```bash
+sw blueprint approve --all
+```
+
+### 2. Generate And Approve A Plan
+
+```bash
+sw plan generate
+sw plan list
+sw plan approve
+```
+
+The plan is written to `.scopewrite/plan.yml` and persisted into the local SQLite state database.
+
+### 3. Create And Approve Task Files
+
+```bash
+sw task create
+sw task list
+sw task show p1-t1
+sw task approve p1-t1
+```
+
+Task files live in `.scopewrite/tasks/`. They are intended to be reviewed and edited before execution. A task can define its goal, allowed files, forbidden files, validation commands, risk level, non-goals, and audit checklist.
+
+### 4. Generate Task Prompts
+
+```bash
+sw prompt generate p1-t1
+sw prompt show p1-t1
+```
+
+`sw prompt` and `sw prompts` are aliases. Generated prompt files are written under `.scopewrite/prompts/`.
+
+### 5. Run A Task
+
+Run a specific task:
+
+```bash
+sw run task p1-t1
+```
+
+Or run the next pending task:
+
+```bash
+sw run next
+```
+
+The default task adapter is `claude-code`. Available adapters are:
+
+- `claude-code`: runs the Claude Code CLI.
+- `codex`: runs the Codex CLI.
+- `manual`: exports the prompt for manual execution.
+- `fake`: records a deterministic successful transcript without changing files.
+
+Examples:
+
+```bash
+sw run task p1-t1 --adapter claude-code
+sw run task p1-t1 --adapter codex
+sw run task p1-t1 --adapter manual
+sw run task p1-t1 --adapter fake
+```
+
+Before execution, ScopeWrite requires an approved plan, an approved task file, a generated prompt, and a clean working tree. If you intentionally want to run with local changes present:
+
+```bash
+sw run task p1-t1 --allow-dirty
+```
+
+For Claude Code permission behavior:
+
+```bash
+sw run task p1-t1 --permission-mode acceptEdits
+sw run task p1-t1 --permission-mode auto
+sw run task p1-t1 --permission-mode bypassPermissions
+```
+
+### 6. Validate
+
+Run validation for a task:
+
+```bash
+sw validate run p1-t1
+```
+
+Validation command precedence is:
+
+1. `--cmd`
+2. `validation_commands` from `.scopewrite/tasks/<task-id>.yml`
+3. `validation.cmd` from `.scopewrite/config.yml`
+
+Example override:
+
+```bash
+sw validate run p1-t1 --cmd "npm test"
+```
+
+View validation history:
+
+```bash
+sw validate list
+```
+
+### 7. Audit
+
+Generate audit artifacts:
+
+```bash
+sw audit run p1-t1
+```
+
+Show the latest audit:
+
+```bash
+sw audit show p1-t1
+sw audit show p1-t1 --full
+```
+
+Audit artifacts are written under `.scopewrite/audits/<task-id>/`.
+
+### 8. Generate Commit And PR Artifacts
+
+Generate a commit message artifact without staging or committing:
+
+```bash
+sw commit-msg p1-t1
+sw commit-msg p1-t1 --ollama
+```
+
+Generate a PR description artifact without creating a PR:
+
+```bash
+sw pr-desc p1-t1
+```
+
+Artifacts are written to:
+
+```text
+.scopewrite/commit-messages/
+.scopewrite/pr-descriptions/
+```
+
+### 9. Commit Changes
+
+Use ScopeWrite's guarded commit flow:
+
+```bash
+sw commit task p1-t1
+```
+
+Override the message or skip the confirmation prompt:
+
+```bash
+sw commit task p1-t1 --message "Implement task p1-t1"
+sw commit task p1-t1 --yes
+```
+
+View commit records:
+
+```bash
+sw commit list
+```
+
+## Safe Offline Demo Mode
+
+After you have an approved plan, task file, and generated prompt, use the fake adapter to exercise the run, validation, audit, commit-message, PR-description, and history paths without invoking an external agent:
+
+```bash
+sw task approve p1-t1
+sw prompt generate p1-t1
+sw run task p1-t1 --adapter fake
+sw validate run p1-t1 --cmd "python3 --version"
+sw audit run p1-t1
+sw commit-msg p1-t1
+sw pr-desc p1-t1
+sw history --task p1-t1
+```
+
+The fake adapter writes a transcript and marks the run successful, but it does not modify application files.
+
+## Project State
+
+ScopeWrite stores local state in `.scopewrite/`:
+
+```text
+.scopewrite/
+  config.yml
+  project-profile.yml
+  intake.yml
+  plan.yml
+  state.db
+  blueprints/
+  tasks/
+  prompts/
+  runs/
+  transcripts/
+  validations/
+  audits/
+  commit-messages/
+  pr-descriptions/
+  history.jsonl
+```
+
+Planning artifacts such as blueprints, tasks, and plans are intentionally readable and reviewable. Transcripts and generated prompt files can become large or sensitive; the scaffolded `.gitignore` excludes transient local state such as transcripts and prompts.
+
+## Configuration
+
+Configuration is merged from:
+
+1. `~/.scopewrite/config.yml`
+2. `.scopewrite/config.yml`
+
+Project-level values override global values.
+
+Common settings:
+
+```yaml
+agent:
+  blueprint_generator: ollama
+  plan_generator: ollama
+  run_adapter: claude-code
+  commit_generator: ollama
+  branch_generator: ollama
+  claude_code_cmd: claude
+  codex_cmd: codex
+  ollama_host: http://localhost:11434
+  ollama_model: llama3
+  claude_permission_mode: acceptEdits
+
+safety:
+  require_blueprint_approval: true
+  require_task_approval: true
+  require_commit_approval: true
+  auto_commit: false
+  auto_push: false
+  prompt_review_required: true
+  audit_before_commit_required: true
+
+validation:
+  cmd: ""
+  timeout_seconds: 60
+  max_output_bytes: 1000000
+  shell: false
+```
+
+## Command Reference
+
+Top-level commands:
+
+```text
+sw init
+sw new
+sw scaffold
+sw scan
+sw doctor
+sw status
+sw commit-msg
+sw pr-desc
+sw history
+```
+
+Command groups:
+
+```text
+sw templates list|show
+sw blueprint generate|list|approve
+sw plan generate|list|approve
+sw task create|list|show|approve
+sw prompt generate|list|show
+sw prompts generate|list|show
+sw run task|next|list
+sw validate run|list
+sw audit run|show
+sw commit task|list
+```
+
+Use `--help` on any command for exact options:
+
+```bash
+sw run task --help
+sw validate run --help
+```
+
+## Development
+
+Install in editable mode, then run tests:
+
+```bash
+python3 -m pip install -e .
+python3 -m pytest
+```
+
+With Hatch:
+
+```bash
+hatch run test
+hatch run lint
+hatch run typecheck
+```
+
+The package entry point is defined in `pyproject.toml`:
+
+```toml
+[project.scripts]
+sw = "scopewrite.cli:app"
+```
+
+Source lives under `src/scopewrite/`; tests live under `tests/`.
