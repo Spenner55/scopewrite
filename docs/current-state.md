@@ -327,6 +327,95 @@ Networked Anthropic, Ollama, Claude Code, and Codex calls are not exercised as r
 - `sw commit task` stages all working tree changes, not only files related to a task.
 - Plan approval marks phases approved, but individual task approval remains stored as `approved = 0`; the current run gate checks plan approval rather than per-task approval.
 
+## Manual Approval Bridge — CLI Verification Notes
+
+Verified against Claude Code 2.1.169 and Codex CLI 0.135.0 on 2026-06-09.
+
+### Claude Code
+
+**Non-interactive (`-p`) mode — current ScopeWrite architecture:**
+
+When Claude Code runs with `-p --output-format stream-json --permission-mode acceptEdits`, commands requiring approval are auto-denied without any stdin prompt. The event sequence observed:
+
+1. `assistant` event: `content[].type="tool_use"` with `name="Bash"` and `input.command` set to the attempted command.
+2. `user` event: `content[].type="tool_result"`, `is_error=True`, `content="This command requires approval"`.
+3. `result` event: `permission_denials=[{tool_name, tool_use_id, tool_input}]`.
+
+With `--permission-mode dontAsk`, the denial message is `"Permission to use Bash has been denied because Claude Code is running in don't ask mode."` The `permission_denials` array is still populated.
+
+Using `--input-format stream-json` alongside `--output-format stream-json` does not change approval behavior — commands are still auto-denied. There is no `permission_request` event type in the stream-json protocol for programmatic approval via stdin pipe.
+
+Verification command:
+```bash
+echo "Use Bash to run: npm install express" | \
+  claude -p --output-format stream-json --verbose \
+  --permission-mode acceptEdits
+```
+
+**Interactive mode — PTY required:**
+
+Running Claude Code without `-p` in a PTY triggers a trust-folder prompt before any command approval prompt appears. Full interactive approval flow requires PTY; stdin pipe is insufficient because Claude Code's TUI relies on raw-mode terminal control sequences.
+
+**`--permission-mode` options confirmed available:**
+`acceptEdits`, `auto`, `bypassPermissions`, `default`, `dontAsk`, `plan`.
+
+`auto` and `bypassPermissions` skip approval entirely and are appropriate only for sandboxed or trusted automation.
+
+**Approval bridge implementation path for Claude Code:**
+
+Because the `-p` stream-json mode does not provide a stdin approval channel, the practical options are:
+
+1. **Post-hoc re-run with allowedTools**: Detect `permission_denials` in the result event, ask the user which commands to permit, then re-run the task with `--allowedTools "Bash(<pattern>)"` flags pre-approving those specific commands.
+2. **PTY-backed interactive session**: Spawn Claude Code without `-p` under a PTY, intercept the trust and approval prompts via terminal output, respond via PTY stdin. This is the only path to real-time interactive approval during a single run.
+
+Option 1 is simpler to implement and avoids PTY complexity. Option 2 is closer to the blueprint's intended UX. If PTY is chosen, the Python `pty` module is available in the runtime environment.
+
+### Codex
+
+**Non-interactive exec mode:**
+
+`codex exec --json` emits JSONL events without any approval prompts. Commands run based on the `--sandbox` setting:
+
+- `read-only`: only read operations allowed.
+- `workspace-write`: read and write within the working directory.
+- `danger-full-access`: unrestricted.
+
+Event types observed:
+- `thread.started`: `{thread_id}`
+- `turn.started`: `{}`
+- `item.started` / `item.completed`: `{id, type, command, aggregated_output, exit_code, status}` for `command_execution` items; `{id, type, text}` for `agent_message` items.
+- `turn.completed`: `{usage: {input_tokens, cached_input_tokens, output_tokens, reasoning_output_tokens}}`
+
+Verification command:
+```bash
+codex exec --json --skip-git-repo-check --sandbox workspace-write \
+  "Echo 'hello world' using shell"
+```
+
+There is no stdin-based approval mechanism in `codex exec`. The sandbox setting replaces approval: choose the most restrictive sandbox that allows the required task operations.
+
+**Interactive Codex mode — PTY required:**
+
+Interactive Codex (without `exec`) shows approval prompts for shell commands via a TUI that requires PTY. The approval prompt format has not been directly captured; this should be verified when building the Codex task adapter.
+
+**Codex task adapter implementation notes:**
+
+- Use `codex exec --json --sandbox workspace-write` as the default task execution mode.
+- `--dangerously-bypass-approvals-and-sandbox` is available for externally sandboxed environments.
+- `--skip-git-repo-check` is required unless running inside a git repository.
+- Stdin notes: `codex exec` reads additional input from stdin when stdin is piped. Passing the task prompt as a CLI argument avoids stdin consumption; piping the prompt via stdin is also supported (it is appended as a `<stdin>` block).
+
+### PTY Requirement Summary
+
+| Mode | PTY needed |
+|---|---|
+| Claude Code `-p --output-format stream-json` | No — stdin pipe works |
+| Claude Code interactive (no `-p`) | Yes — TUI uses raw terminal |
+| Codex `exec --json` | No — stdin pipe works |
+| Codex interactive (no `exec`) | Yes — TUI uses raw terminal |
+
+The current ScopeWrite runner uses `-p` (non-interactive) mode for both adapters. If the approval bridge targets non-interactive mode, PTY is not required. If the bridge is extended to drive interactive sessions for real-time approval, PTY support should be isolated behind the `agent_process` layer so runner and adapter APIs remain unchanged.
+
 ## Practical Status
 
 The repo is usable as a local CLI prototype. The core state machine and file generation pipeline are in place and covered by tests. A user can scaffold a supported demo app, generate planning artifacts, approve them or configure auto-approval, create task prompts, run Claude Code against those prompts, validate the result, audit the transcript and diff, and commit the task.
