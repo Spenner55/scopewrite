@@ -6,7 +6,6 @@ from pathlib import Path
 from typing import Optional
 
 import typer
-from rich.table import Table
 
 from scopewrite import console as c
 from scopewrite.blueprint import BLUEPRINT_SPECS

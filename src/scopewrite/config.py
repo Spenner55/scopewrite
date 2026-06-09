@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-from typing import Literal, Optional
+from typing import Any, Literal
 
 import yaml
 from pydantic import BaseModel, Field
@@ -81,7 +81,7 @@ PROJECT_STATE_DIR = ".scopewrite"
 PROJECT_CONFIG_FILE = ".scopewrite/config.yml"
 
 
-def _load_yaml(path: Path) -> dict:
+def _load_yaml(path: Path) -> dict[str, Any]:
     if not path.exists():
         return {}
     with path.open() as f:
@@ -103,7 +103,7 @@ def load_config(project_root: Path | None = None) -> ScopeWriteConfig:
     return ScopeWriteConfig.model_validate(data)
 
 
-def _deep_merge(base: dict, override: dict) -> dict:
+def _deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
     result = base.copy()
     for key, val in override.items():
         if key in result and isinstance(result[key], dict) and isinstance(val, dict):

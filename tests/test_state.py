@@ -1,6 +1,5 @@
 """Project state tests."""
 
-from pathlib import Path
 
 from scopewrite.state import (
     ProjectProfile,

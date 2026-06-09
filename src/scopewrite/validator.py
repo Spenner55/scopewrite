@@ -5,7 +5,7 @@ from __future__ import annotations
 import subprocess
 import sys
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 
 from scopewrite.db.schema import connect
 
@@ -54,7 +54,7 @@ def _record_validation(
     conn.close()
 
 
-def list_validations(project_root: Path) -> list[dict]:
+def list_validations(project_root: Path) -> list[dict[str, Any]]:
     """Return all validations ordered newest first."""
     conn = connect(project_root)
     rows = conn.execute(
@@ -65,7 +65,7 @@ def list_validations(project_root: Path) -> list[dict]:
     return [dict(r) for r in rows]
 
 
-def get_last_validation(project_root: Path, task_id: str) -> Optional[dict]:
+def get_last_validation(project_root: Path, task_id: str) -> Optional[dict[str, Any]]:
     """Return the most recent validation for a task, or None."""
     conn = connect(project_root)
     row = conn.execute(

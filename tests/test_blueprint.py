@@ -2,12 +2,10 @@
 
 from pathlib import Path
 
-import pytest
 import yaml
 
 from scopewrite.blueprint import (
     BLUEPRINT_SPECS,
-    IntakeData,
     blueprint_exists,
     load_intake,
     save_blueprint,

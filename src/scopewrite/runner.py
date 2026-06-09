@@ -7,7 +7,7 @@ import subprocess
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Optional, Protocol, runtime_checkable
+from typing import Any, Optional, Protocol, runtime_checkable
 
 from scopewrite.db.schema import connect
 from scopewrite.prompt_gen import list_generated_prompts, load_task_prompt
@@ -40,7 +40,7 @@ class ClaudeCodeAdapter:
         return ["claude", "-p", "--output-format", "stream-json", "--permission-mode", permission_mode, prompt]
 
 
-def _summarize_tool_input(input_dict: dict) -> str:
+def _summarize_tool_input(input_dict: dict[str, Any]) -> str:
     if not input_dict:
         return ""
     parts = []
@@ -79,6 +79,7 @@ def _record_run_start(project_root: Path, task_id: str, agent: str, transcript_p
     conn.commit()
     run_id = cur.lastrowid
     conn.close()
+    assert run_id is not None
     return run_id
 
 
@@ -211,7 +212,7 @@ def find_next_task(project_root: Path) -> Optional[str]:
     return row["task_id"] if row else None
 
 
-def list_runs(project_root: Path) -> list[dict]:
+def list_runs(project_root: Path) -> list[dict[str, Any]]:
     """Return all runs ordered by started_at descending."""
     conn = connect(project_root)
     rows = conn.execute(

@@ -7,7 +7,7 @@ import subprocess
 import urllib.error
 import urllib.request
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 
 from scopewrite.db.schema import connect
 
@@ -75,7 +75,7 @@ def _record_commit(project_root: Path, task_id: str, message: str, sha: str) -> 
     conn.close()
 
 
-def list_commits(project_root: Path) -> list[dict]:
+def list_commits(project_root: Path) -> list[dict[str, Any]]:
     conn = connect(project_root)
     rows = conn.execute(
         "SELECT id, task_id, message, sha, created_at FROM commits ORDER BY id DESC"
@@ -105,7 +105,7 @@ def _call_ollama(prompt: str, host: str, model: str) -> str:
     try:
         with urllib.request.urlopen(req, timeout=60) as resp:
             data = json.loads(resp.read().decode())
-            return data.get("response", "").strip()
+            return str(data.get("response", "")).strip()
     except urllib.error.URLError as exc:
         raise RuntimeError(
             f"Cannot reach Ollama at {host}.\n"

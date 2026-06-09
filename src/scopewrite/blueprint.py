@@ -306,7 +306,8 @@ def _stream_ollama(system_prompt: str, user_prompt: str, host: str, model: str) 
     def _status() -> Text:
         elapsed = time.monotonic() - start_time
         t = Text()
-        t.append_text(spinner.render(time.monotonic()))
+        rendered = spinner.render(time.monotonic())
+        t.append_text(rendered if isinstance(rendered, Text) else Text.from_markup(str(rendered)))
         t.append(f"  Ollama generating…  {token_count} tokens  {elapsed:.1f}s", style="dim")
         return t
 
@@ -390,7 +391,7 @@ def stream_blueprint(
             "anthropic", "claude", "codex", "http://localhost:11434", "llama3"
         )
     else:
-        generator = agent_cfg.generator
+        generator = agent_cfg.generator  # type: ignore[attr-defined]  # fixed in Task 2
         claude_cmd = agent_cfg.claude_code_cmd
         codex_cmd = agent_cfg.codex_cmd
         ollama_host = agent_cfg.ollama_host

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import re
-import shutil
 from pathlib import Path
 
 TEMPLATE_ROOT = Path(__file__).parent / "templates"
@@ -37,7 +36,7 @@ def _substitute(text: str, context: dict[str, str]) -> str:
     """Replace {{KEY}} placeholders with context values."""
     def replace(m: re.Match) -> str:  # type: ignore[type-arg]
         key = m.group(1).strip()
-        return context.get(key, m.group(0))
+        return context.get(key, str(m.group(0)))
     return re.sub(r"\{\{([^}]+)\}\}", replace, text)
 
 

@@ -11,7 +11,7 @@ from scopewrite import console as c
 from scopewrite.console import console
 from scopewrite.config import load_config
 from scopewrite.state import find_project_root
-from scopewrite.validator import get_last_validation, list_validations, validate_task
+from scopewrite.validator import list_validations, validate_task
 
 
 def _require_project() -> Path:

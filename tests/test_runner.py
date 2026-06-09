@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import io
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -10,7 +9,7 @@ import pytest
 
 from scopewrite.db.schema import init_db
 from scopewrite.planner import PlanPhase, PlanTask, save_plan
-from scopewrite.prompt_gen import generate_all_prompts, save_task_prompt
+from scopewrite.prompt_gen import save_task_prompt
 from scopewrite.runner import (
     ClaudeCodeAdapter,
     _get_adapter,

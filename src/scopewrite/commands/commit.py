@@ -9,7 +9,6 @@ import typer
 
 from scopewrite import console as c
 from scopewrite.console import console
-from scopewrite.auditor import get_git_status
 from scopewrite.config import load_config
 from scopewrite.git_utils import (
     commit_task,

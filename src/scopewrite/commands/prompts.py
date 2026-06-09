@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Optional
 
 import typer
 
@@ -16,7 +15,7 @@ from scopewrite.prompt_gen import (
     load_task_prompt,
     prompts_dir,
 )
-from scopewrite.state import STATE_DIR, find_project_root
+from scopewrite.state import find_project_root
 
 
 def cmd_prompts_generate() -> None:

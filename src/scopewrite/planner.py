@@ -209,13 +209,15 @@ def _get_or_create_project_id(project_root: Path) -> int:
     conn = connect(project_root)
     row = conn.execute("SELECT id FROM projects WHERE name = ?", (name,)).fetchone()
     if row:
-        pid = row["id"]
+        pid = int(row["id"])
     else:
         cur = conn.execute(
             "INSERT INTO projects (name, stack) VALUES (?, ?)", (name, stack)
         )
         conn.commit()
-        pid = cur.lastrowid
+        lastrowid = cur.lastrowid
+        assert lastrowid is not None
+        pid = lastrowid
     conn.close()
     return pid
 

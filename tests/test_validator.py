@@ -7,7 +7,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from scopewrite.db.schema import connect, init_db
+from scopewrite.db.schema import init_db
 from scopewrite.planner import PlanPhase, PlanTask, save_plan
 from scopewrite.state import STATE_DIR
 from scopewrite.validator import (
