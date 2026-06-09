@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -9,32 +10,64 @@ from typing import Any, Optional
 
 from scopewrite.db.schema import connect
 
+_TRUNCATION_MARKER = "\n[OUTPUT TRUNCATED: exceeded {limit} bytes]"
 
-def validate_task(project_root: Path, task_id: str, cmd: str) -> int:
+
+def validate_task(
+    project_root: Path,
+    task_id: str,
+    cmd: str,
+    *,
+    timeout_seconds: int = 60,
+    max_output_bytes: int = 1_000_000,
+    shell: bool = False,
+) -> int:
     """Run cmd in project_root, stream output, record result. Returns exit code."""
-    lines: list[str] = []
+    args: str | list[str] = cmd if shell else shlex.split(cmd)
     try:
         proc = subprocess.Popen(
-            cmd,
-            shell=True,
+            args,
+            shell=shell,
             cwd=str(project_root),
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,
         )
-        assert proc.stdout is not None
-        for line in proc.stdout:
-            sys.stdout.write(line)
-            sys.stdout.flush()
-            lines.append(line)
-        proc.wait()
-        exit_code = proc.returncode
     except Exception as exc:
         _record_validation(project_root, task_id, cmd, 1, f"ERROR: {exc}")
         raise RuntimeError(f"Validation command failed to launch: {exc}") from exc
 
-    _record_validation(project_root, task_id, cmd, exit_code, "".join(lines))
-    return exit_code
+    try:
+        stdout, _ = proc.communicate(timeout=timeout_seconds)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        stdout, _ = proc.communicate()
+        stored = _truncate(stdout or "", max_output_bytes)
+        _record_validation(
+            project_root,
+            task_id,
+            cmd,
+            1,
+            f"[TIMEOUT after {timeout_seconds}s]\n{stored}",
+        )
+        sys.stdout.write(f"\n[Validation timed out after {timeout_seconds}s]\n")
+        sys.stdout.flush()
+        return 1
+
+    sys.stdout.write(stdout)
+    sys.stdout.flush()
+
+    stored = _truncate(stdout, max_output_bytes)
+    _record_validation(project_root, task_id, cmd, proc.returncode, stored)
+    return proc.returncode
+
+
+def _truncate(text: str, max_bytes: int) -> str:
+    encoded = text.encode("utf-8", errors="replace")
+    if len(encoded) <= max_bytes:
+        return text
+    truncated = encoded[:max_bytes].decode("utf-8", errors="replace")
+    return truncated + _TRUNCATION_MARKER.format(limit=max_bytes)
 
 
 def _record_validation(

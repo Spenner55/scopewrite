@@ -26,8 +26,8 @@ def cmd_validate_run(task_id: Optional[str], cmd: Optional[str]) -> None:
     """Run a validation command and record the result."""
     project_root = _require_project()
 
+    cfg = load_config(project_root)
     if not cmd:
-        cfg = load_config(project_root)
         cmd = cfg.validation.cmd
 
     if not cmd:
@@ -44,7 +44,14 @@ def cmd_validate_run(task_id: Optional[str], cmd: Optional[str]) -> None:
     console.print()
 
     try:
-        exit_code = validate_task(project_root, effective_task_id, cmd)
+        exit_code = validate_task(
+            project_root,
+            effective_task_id,
+            cmd,
+            timeout_seconds=cfg.validation.timeout_seconds,
+            max_output_bytes=cfg.validation.max_output_bytes,
+            shell=cfg.validation.shell,
+        )
     except RuntimeError as exc:
         c.error(str(exc))
         raise typer.Exit(1) from exc

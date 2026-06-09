@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import subprocess
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -12,6 +13,7 @@ from scopewrite.planner import PlanPhase, PlanTask, save_plan
 from scopewrite.state import STATE_DIR
 from scopewrite.validator import (
     _record_validation,
+    _truncate,
     get_last_validation,
     list_validations,
     validate_task,
@@ -27,11 +29,10 @@ def _setup_project(tmp_path: Path) -> Path:
     return tmp_path
 
 
-def _mock_popen(lines: list[str], returncode: int = 0):
+def _mock_popen(stdout_text: str, returncode: int = 0) -> MagicMock:
     mock_proc = MagicMock()
-    mock_proc.stdout = iter(lines)
+    mock_proc.communicate.return_value = (stdout_text, None)
     mock_proc.returncode = returncode
-    mock_proc.wait = MagicMock()
     return mock_proc
 
 
@@ -91,7 +92,7 @@ class TestGetLastValidation:
 class TestValidateTask:
     def test_success_records_passed(self, tmp_path):
         _setup_project(tmp_path)
-        mock_proc = _mock_popen(["ok\n"], returncode=0)
+        mock_proc = _mock_popen("ok\n", returncode=0)
         with patch("subprocess.Popen", return_value=mock_proc):
             exit_code = validate_task(tmp_path, "p1-t1", "true")
         assert exit_code == 0
@@ -102,7 +103,7 @@ class TestValidateTask:
 
     def test_failure_records_failed(self, tmp_path):
         _setup_project(tmp_path)
-        mock_proc = _mock_popen(["error\n"], returncode=1)
+        mock_proc = _mock_popen("error\n", returncode=1)
         with patch("subprocess.Popen", return_value=mock_proc):
             exit_code = validate_task(tmp_path, "p1-t1", "false")
         assert exit_code == 1
@@ -119,9 +120,83 @@ class TestValidateTask:
 
     def test_stores_task_id_and_command(self, tmp_path):
         _setup_project(tmp_path)
-        mock_proc = _mock_popen([], returncode=0)
+        mock_proc = _mock_popen("", returncode=0)
         with patch("subprocess.Popen", return_value=mock_proc):
             validate_task(tmp_path, "p1-t1", "my-cmd --flag")
         rows = list_validations(tmp_path)
         assert rows[0]["task_id"] == "p1-t1"
         assert rows[0]["command"] == "my-cmd --flag"
+
+    def test_no_shell_uses_shlex_split(self, tmp_path):
+        _setup_project(tmp_path)
+        mock_proc = _mock_popen("", returncode=0)
+        with patch("subprocess.Popen", return_value=mock_proc) as mock_popen_cls:
+            validate_task(tmp_path, "p1-t1", "npm test --watch", shell=False)
+        call_args = mock_popen_cls.call_args
+        # First positional arg should be a list, not a string
+        assert call_args[0][0] == ["npm", "test", "--watch"]
+        assert call_args[1]["shell"] is False
+
+    def test_shell_true_passes_string(self, tmp_path):
+        _setup_project(tmp_path)
+        mock_proc = _mock_popen("", returncode=0)
+        with patch("subprocess.Popen", return_value=mock_proc) as mock_popen_cls:
+            validate_task(tmp_path, "p1-t1", "npm test && echo done", shell=True)
+        call_args = mock_popen_cls.call_args
+        assert call_args[0][0] == "npm test && echo done"
+        assert call_args[1]["shell"] is True
+
+    def test_timeout_kills_process_and_records_failed(self, tmp_path):
+        _setup_project(tmp_path)
+        mock_proc = MagicMock()
+        mock_proc.communicate.side_effect = [
+            subprocess.TimeoutExpired(cmd="sleep 99", timeout=1),
+            ("partial output\n", None),
+        ]
+        with patch("subprocess.Popen", return_value=mock_proc):
+            exit_code = validate_task(tmp_path, "p1-t1", "sleep 99", timeout_seconds=1)
+        assert exit_code == 1
+        mock_proc.kill.assert_called_once()
+        rows = list_validations(tmp_path)
+        assert rows[0]["status"] == "failed"
+        last = get_last_validation(tmp_path, "p1-t1")
+        assert "[TIMEOUT after 1s]" in last["output"]
+        assert "partial output" in last["output"]
+
+    def test_output_truncation_stored_with_marker(self, tmp_path):
+        _setup_project(tmp_path)
+        big_output = "x" * 200
+        mock_proc = _mock_popen(big_output, returncode=0)
+        with patch("subprocess.Popen", return_value=mock_proc):
+            validate_task(tmp_path, "p1-t1", "cmd", max_output_bytes=100)
+        last = get_last_validation(tmp_path, "p1-t1")
+        assert "[OUTPUT TRUNCATED" in last["output"]
+        assert len(last["output"].encode()) <= 100 + 100  # truncated text + marker
+
+    def test_output_within_limit_not_truncated(self, tmp_path):
+        _setup_project(tmp_path)
+        small_output = "hello\n"
+        mock_proc = _mock_popen(small_output, returncode=0)
+        with patch("subprocess.Popen", return_value=mock_proc):
+            validate_task(tmp_path, "p1-t1", "cmd", max_output_bytes=1000)
+        last = get_last_validation(tmp_path, "p1-t1")
+        assert last["output"] == small_output
+        assert "[OUTPUT TRUNCATED" not in last["output"]
+
+
+class TestTruncate:
+    def test_short_text_unchanged(self):
+        assert _truncate("hello", 100) == "hello"
+
+    def test_truncates_at_byte_limit(self):
+        text = "a" * 200
+        result = _truncate(text, 100)
+        assert result.startswith("a" * 100)
+        assert "[OUTPUT TRUNCATED: exceeded 100 bytes]" in result
+
+    def test_multibyte_chars_truncated_safely(self):
+        text = "é" * 100  # each é is 2 bytes in UTF-8
+        result = _truncate(text, 50)
+        assert "[OUTPUT TRUNCATED: exceeded 50 bytes]" in result
+        # Should not raise on decode
+        result.encode("utf-8")

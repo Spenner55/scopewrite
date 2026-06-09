@@ -57,6 +57,9 @@ class AnthropicConfig(BaseModel):
 
 class ValidationConfig(BaseModel):
     cmd: str = ""
+    timeout_seconds: int = 60
+    max_output_bytes: int = 1_000_000
+    shell: bool = False
 
 
 class ScopeWriteConfig(BaseModel):
