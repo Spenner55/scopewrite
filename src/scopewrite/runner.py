@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional, Protocol, runtime_checkable
 
-from scopewrite.db.schema import connect
+from scopewrite.db.schema import connect, db_transaction
 from scopewrite.prompt_gen import list_generated_prompts, load_task_prompt
 from scopewrite.state import STATE_DIR
 
@@ -112,6 +112,43 @@ def _update_task_status(project_root: Path, task_id: str, status: str) -> None:
     conn.close()
 
 
+def _begin_task_run(project_root: Path, task_id: str, agent: str, transcript_path: str) -> int:
+    """Atomically insert a run record and mark the task in_progress. Returns run_id."""
+    with db_transaction(project_root) as conn:
+        cur = conn.execute(
+            "INSERT INTO runs (task_id, agent, status, transcript_path) VALUES (?, ?, 'running', ?)",
+            (task_id, agent, transcript_path),
+        )
+        run_id = cur.lastrowid
+        assert run_id is not None
+        conn.execute(
+            "UPDATE tasks SET status = 'in_progress', started_at = datetime('now') WHERE task_id = ?",
+            (task_id,),
+        )
+    return run_id
+
+
+def _finish_task_run(project_root: Path, run_id: int, task_id: str, exit_code: int) -> None:
+    """Atomically update run status and task status at the end of a run."""
+    run_status = "done" if exit_code == 0 else "failed"
+    task_status = "done" if exit_code == 0 else "failed"
+    with db_transaction(project_root) as conn:
+        conn.execute(
+            "UPDATE runs SET status = ?, exit_code = ?, finished_at = datetime('now') WHERE id = ?",
+            (run_status, exit_code, run_id),
+        )
+        if task_status == "done":
+            conn.execute(
+                "UPDATE tasks SET status = 'done', completed_at = datetime('now') WHERE task_id = ?",
+                (task_id,),
+            )
+        else:
+            conn.execute(
+                "UPDATE tasks SET status = 'failed' WHERE task_id = ?",
+                (task_id,),
+            )
+
+
 def run_task(
     project_root: Path,
     task_id: str,
@@ -143,8 +180,7 @@ def run_task(
     ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S")
     transcript_path = t_dir / f"{ts}.txt"
 
-    run_id = _record_run_start(project_root, task_id, adapter.name, str(transcript_path))
-    _update_task_status(project_root, task_id, "in_progress")
+    run_id = _begin_task_run(project_root, task_id, adapter.name, str(transcript_path))
 
     cmd = adapter.build_command(prompt, project_root, permission_mode)
     transcript_lines: list[str] = []
@@ -192,13 +228,11 @@ def run_task(
         exit_code = proc.returncode
     except Exception as exc:
         transcript_path.write_text(f"ERROR: {exc}\n", encoding="utf-8")
-        _record_run_finish(project_root, run_id, 1)
-        _update_task_status(project_root, task_id, "failed")
+        _finish_task_run(project_root, run_id, task_id, 1)
         raise RuntimeError(f"Agent execution failed: {exc}") from exc
 
     transcript_path.write_text("".join(transcript_lines), encoding="utf-8")
-    _record_run_finish(project_root, run_id, exit_code)
-    _update_task_status(project_root, task_id, "done" if exit_code == 0 else "failed")
+    _finish_task_run(project_root, run_id, task_id, exit_code)
     return exit_code
 
 

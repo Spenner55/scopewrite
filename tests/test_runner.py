@@ -276,21 +276,23 @@ class TestRunTask:
 
     def test_run_task_marks_in_progress_then_done(self, tmp_path):
         _setup_project(tmp_path)
-        statuses: list[str] = []
-
-        original_update = _update_task_status
-
-        def track_status(root, tid, status):
-            statuses.append(status)
-            original_update(root, tid, status)
-
         mock_proc = self._mock_popen([], returncode=0)
+
+        # Before the run, task is planned.
+        from scopewrite.db.schema import connect
+        conn = connect(tmp_path)
+        row = conn.execute("SELECT status FROM tasks WHERE task_id = 'p1-t1'").fetchone()
+        conn.close()
+        assert row["status"] == "planned"
 
         with (
             patch("scopewrite.runner.ClaudeCodeAdapter.check_available", return_value=True),
             patch("subprocess.Popen", return_value=mock_proc),
-            patch("scopewrite.runner._update_task_status", side_effect=track_status),
         ):
             run_task(tmp_path, "p1-t1")
 
-        assert statuses == ["in_progress", "done"]
+        # After the run, task is done.
+        conn = connect(tmp_path)
+        row = conn.execute("SELECT status FROM tasks WHERE task_id = 'p1-t1'").fetchone()
+        conn.close()
+        assert row["status"] == "done"

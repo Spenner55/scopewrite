@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import sqlite3
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Iterator, Optional
@@ -18,7 +19,7 @@ from scopewrite.blueprint import (
     load_intake,
 )
 from scopewrite.config import load_config
-from scopewrite.db.schema import connect
+from scopewrite.db.schema import db_transaction
 from scopewrite.state import STATE_DIR, load_profile
 
 if TYPE_CHECKING:
@@ -77,11 +78,10 @@ def load_approved_blueprints(project_root: Path) -> dict[str, str]:
 
     approved_names: set[str] = set()
     try:
-        conn = connect(project_root)
-        rows = conn.execute("SELECT name FROM blueprints WHERE approved = 1").fetchall()
-        conn.close()
-        for row in rows:
-            approved_names.add(row["name"])
+        with db_transaction(project_root) as conn:
+            rows = conn.execute("SELECT name FROM blueprints WHERE approved = 1").fetchall()
+            for row in rows:
+                approved_names.add(row["name"])
     except Exception:
         pass
 
@@ -267,43 +267,38 @@ def save_plan(project_root: Path, phases: list[PlanPhase]) -> Path:
     return _write_plan_yaml(project_root, phases, approved=False)
 
 
-def _get_or_create_project_id(project_root: Path) -> int:
+def _get_or_create_project_id_in_conn(conn: sqlite3.Connection, project_root: Path) -> int:
+    """Look up or insert the project row within an existing connection. No commit."""
     profile = load_profile(project_root)
     name = profile.name if profile else project_root.name
     stack = profile.stack if profile else ""
-    conn = connect(project_root)
     row = conn.execute("SELECT id FROM projects WHERE name = ?", (name,)).fetchone()
     if row:
-        pid = int(row["id"])
-    else:
-        cur = conn.execute(
-            "INSERT INTO projects (name, stack) VALUES (?, ?)", (name, stack)
-        )
-        conn.commit()
-        lastrowid = cur.lastrowid
-        assert lastrowid is not None
-        pid = lastrowid
-    conn.close()
-    return pid
+        return int(row["id"])
+    cur = conn.execute("INSERT INTO projects (name, stack) VALUES (?, ?)", (name, stack))
+    assert cur.lastrowid is not None
+    return cur.lastrowid
 
 
 def _save_to_db(project_root: Path, phases: list[PlanPhase]) -> None:
-    project_id = _get_or_create_project_id(project_root)
-    conn = connect(project_root)
-    conn.execute("DELETE FROM tasks WHERE phase_id IN (SELECT phase_id FROM phases WHERE project_id = ?)", (project_id,))
-    conn.execute("DELETE FROM phases WHERE project_id = ?", (project_id,))
-    for ph in phases:
+    with db_transaction(project_root) as conn:
+        project_id = _get_or_create_project_id_in_conn(conn, project_root)
         conn.execute(
-            "INSERT INTO phases (project_id, phase_id, title, status) VALUES (?, ?, ?, 'planned')",
-            (project_id, ph.id, ph.title),
+            "DELETE FROM tasks WHERE phase_id IN (SELECT phase_id FROM phases WHERE project_id = ?)",
+            (project_id,),
         )
-        for task in ph.tasks:
+        conn.execute("DELETE FROM phases WHERE project_id = ?", (project_id,))
+        for ph in phases:
             conn.execute(
-                "INSERT OR REPLACE INTO tasks (phase_id, task_id, title, status, approved) VALUES (?, ?, ?, 'planned', 0)",
-                (ph.id, task.id, task.title),
+                "INSERT INTO phases (project_id, phase_id, title, status) VALUES (?, ?, ?, 'planned')",
+                (project_id, ph.id, ph.title),
             )
-    conn.commit()
-    conn.close()
+            for task in ph.tasks:
+                conn.execute(
+                    "INSERT OR REPLACE INTO tasks (phase_id, task_id, title, status, approved)"
+                    " VALUES (?, ?, ?, 'planned', 0)",
+                    (ph.id, task.id, task.title),
+                )
 
 
 def _write_plan_yaml(project_root: Path, phases: list[PlanPhase], approved: bool) -> Path:
@@ -351,10 +346,8 @@ def approve_plan(project_root: Path) -> None:
         raise RuntimeError("No plan found. Run 'sw plan generate' first.")
     _write_plan_yaml(project_root, phases, approved=True)
 
-    project_id = _get_or_create_project_id(project_root)
-    conn = connect(project_root)
-    conn.execute(
-        "UPDATE phases SET status = 'approved' WHERE project_id = ?", (project_id,)
-    )
-    conn.commit()
-    conn.close()
+    with db_transaction(project_root) as conn:
+        project_id = _get_or_create_project_id_in_conn(conn, project_root)
+        conn.execute(
+            "UPDATE phases SET status = 'approved' WHERE project_id = ?", (project_id,)
+        )
