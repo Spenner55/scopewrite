@@ -7,6 +7,7 @@ from pathlib import Path
 import typer
 
 from scopewrite import console as c
+from scopewrite.config import load_config
 from scopewrite.console import console
 from scopewrite.planner import is_plan_approved
 from scopewrite.runner import find_next_task, list_runs, run_task
@@ -52,16 +53,27 @@ def cmd_run_task(task_id: str, adapter: str, permission_mode: str = "acceptEdits
     """Execute a specific task using an agent adapter."""
     project_root = _require_project()
     _require_approved_plan(project_root)
+    cfg = load_config(project_root)
 
     permission_mode = _ensure_safe_permission_mode(permission_mode)
 
     c.rule(f"Running Task: {task_id}")
     console.print(f"  [dim]Agent:[/dim] {adapter}")
     console.print(f"  [dim]Permission mode:[/dim] {permission_mode}")
+    if cfg.agent.run_timeout_seconds is not None:
+        console.print(f"  [dim]Timeout:[/dim] {cfg.agent.run_timeout_seconds}s")
     console.print()
 
     try:
-        exit_code = run_task(project_root, task_id, adapter_name=adapter, permission_mode=permission_mode)
+        exit_code = run_task(
+            project_root,
+            task_id,
+            adapter_name=adapter,
+            permission_mode=permission_mode,
+            claude_code_cmd=cfg.agent.claude_code_cmd,
+            model=cfg.agent.run_claude_model or None,
+            timeout_seconds=cfg.agent.run_timeout_seconds,
+        )
     except RuntimeError as exc:
         c.error(str(exc))
         raise typer.Exit(1) from exc

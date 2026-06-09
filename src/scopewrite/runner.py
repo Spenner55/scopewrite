@@ -22,13 +22,20 @@ class AgentAdapter(Protocol):
     def build_command(self, prompt: str, cwd: Path, permission_mode: str = "acceptEdits") -> list[str]: ...
 
 
+VALID_PERMISSION_MODES = frozenset({"acceptEdits", "auto", "bypassPermissions"})
+
+
 class ClaudeCodeAdapter:
     name = "claude-code"
+
+    def __init__(self, cmd: str = "claude", model: Optional[str] = None) -> None:
+        self.cmd = cmd
+        self.model = model
 
     def check_available(self) -> bool:
         try:
             result = subprocess.run(
-                ["claude", "--version"],
+                [self.cmd, "--version"],
                 capture_output=True,
                 timeout=10,
             )
@@ -37,7 +44,11 @@ class ClaudeCodeAdapter:
             return False
 
     def build_command(self, prompt: str, cwd: Path, permission_mode: str = "acceptEdits") -> list[str]:
-        return ["claude", "-p", "--output-format", "stream-json", "--permission-mode", permission_mode, prompt]
+        cmd = [self.cmd, "-p", "--output-format", "stream-json", "--permission-mode", permission_mode]
+        if self.model:
+            cmd += ["--model", self.model]
+        cmd.append(prompt)
+        return cmd
 
 
 def _summarize_tool_input(input_dict: dict[str, Any]) -> str:
@@ -53,17 +64,26 @@ def _summarize_tool_input(input_dict: dict[str, Any]) -> str:
     return ", ".join(parts) + suffix
 
 
-ADAPTERS: dict[str, AgentAdapter] = {
-    "claude-code": ClaudeCodeAdapter(),
-}
+VALID_ADAPTERS = frozenset({"claude-code"})
 
 
-def _get_adapter(adapter_name: str) -> AgentAdapter:
-    if adapter_name not in ADAPTERS:
+def _get_adapter(
+    adapter_name: str,
+    cmd: str = "claude",
+    model: Optional[str] = None,
+) -> AgentAdapter:
+    if adapter_name not in VALID_ADAPTERS:
         raise RuntimeError(
-            f"Unknown agent adapter '{adapter_name}'. Available: {', '.join(ADAPTERS)}"
+            f"Unknown agent adapter '{adapter_name}'. Available: {', '.join(sorted(VALID_ADAPTERS))}"
         )
-    return ADAPTERS[adapter_name]
+    return ClaudeCodeAdapter(cmd=cmd, model=model)
+
+
+def _task_exists(project_root: Path, task_id: str) -> bool:
+    conn = connect(project_root)
+    row = conn.execute("SELECT 1 FROM tasks WHERE task_id = ?", (task_id,)).fetchone()
+    conn.close()
+    return row is not None
 
 
 def transcripts_dir(project_root: Path) -> Path:
@@ -154,8 +174,23 @@ def run_task(
     task_id: str,
     adapter_name: str = "claude-code",
     permission_mode: str = "acceptEdits",
+    claude_code_cmd: str = "claude",
+    model: Optional[str] = None,
+    timeout_seconds: Optional[int] = None,
 ) -> int:
     """Execute a task using the specified agent adapter. Returns exit code."""
+    if permission_mode not in VALID_PERMISSION_MODES:
+        raise RuntimeError(
+            f"Invalid permission mode '{permission_mode}'. "
+            f"Supported values: {', '.join(sorted(VALID_PERMISSION_MODES))}"
+        )
+
+    if not _task_exists(project_root, task_id):
+        raise RuntimeError(
+            f"Task '{task_id}' not found in the database. "
+            "Ensure a plan has been saved and approved."
+        )
+
     entries = list_generated_prompts(project_root)
     match = next(((pid, tid, path) for pid, tid, path in entries if tid == task_id), None)
     if match is None:
@@ -168,7 +203,7 @@ def run_task(
     if prompt is None:
         raise RuntimeError(f"Prompt file missing: {prompt_path}")
 
-    adapter = _get_adapter(adapter_name)
+    adapter = _get_adapter(adapter_name, cmd=claude_code_cmd, model=model)
     if not adapter.check_available():
         raise RuntimeError(
             f"Agent '{adapter_name}' not found.\n"
@@ -224,8 +259,23 @@ def run_task(
                         transcript_lines.append(f"[tool] {name}({summary})\n")
             # tool_result and result events are suppressed from display
 
-        proc.wait()
+        try:
+            proc.wait(timeout=timeout_seconds)
+        except subprocess.TimeoutExpired:
+            proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+            transcript_lines.append(f"\n[TIMEOUT after {timeout_seconds}s]\n")
+            transcript_path.write_text("".join(transcript_lines), encoding="utf-8")
+            _finish_task_run(project_root, run_id, task_id, 1)
+            raise RuntimeError(f"Agent timed out after {timeout_seconds}s")
+
         exit_code = proc.returncode
+    except RuntimeError:
+        raise
     except Exception as exc:
         transcript_path.write_text(f"ERROR: {exc}\n", encoding="utf-8")
         _finish_task_run(project_root, run_id, task_id, 1)

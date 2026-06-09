@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, Optional
 
 import yaml
 from pydantic import BaseModel, Field
@@ -37,6 +37,9 @@ class AgentConfig(BaseModel):
 
     # Permission mode for Claude Code (acceptEdits | auto | bypassPermissions)
     claude_permission_mode: str = "acceptEdits"
+
+    # Optional run timeout in seconds; None means no timeout
+    run_timeout_seconds: Optional[int] = None
 
     # Tool configuration
     claude_code_cmd: str = "claude"

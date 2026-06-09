@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import subprocess
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -11,10 +12,12 @@ from scopewrite.db.schema import init_db
 from scopewrite.planner import PlanPhase, PlanTask, save_plan
 from scopewrite.prompt_gen import save_task_prompt
 from scopewrite.runner import (
+    VALID_PERMISSION_MODES,
     ClaudeCodeAdapter,
     _get_adapter,
     _record_run_finish,
     _record_run_start,
+    _task_exists,
     _update_task_status,
     find_next_task,
     list_runs,
@@ -60,6 +63,30 @@ class TestClaudeCodeAdapter:
         assert "-p" in cmd
         assert "hello prompt" in cmd
 
+    def test_build_command_custom_cmd(self):
+        adapter = ClaudeCodeAdapter(cmd="/usr/local/bin/claude")
+        cmd = adapter.build_command("prompt", Path("/tmp"))
+        assert cmd[0] == "/usr/local/bin/claude"
+
+    def test_build_command_includes_model(self):
+        adapter = ClaudeCodeAdapter(model="claude-opus-4-8")
+        cmd = adapter.build_command("prompt", Path("/tmp"))
+        assert "--model" in cmd
+        assert "claude-opus-4-8" in cmd
+
+    def test_build_command_no_model_flag_when_none(self):
+        adapter = ClaudeCodeAdapter(model=None)
+        cmd = adapter.build_command("prompt", Path("/tmp"))
+        assert "--model" not in cmd
+
+    def test_check_available_uses_configured_cmd(self):
+        adapter = ClaudeCodeAdapter(cmd="/custom/claude")
+        with patch("subprocess.run") as mock_run:
+            mock_run.return_value = MagicMock(returncode=0)
+            adapter.check_available()
+            mock_run.assert_called_once()
+            assert mock_run.call_args[0][0][0] == "/custom/claude"
+
     def test_check_available_true(self):
         adapter = ClaudeCodeAdapter()
         mock_result = MagicMock(returncode=0)
@@ -86,6 +113,36 @@ class TestGetAdapter:
     def test_raises_for_unknown(self):
         with pytest.raises(RuntimeError, match="Unknown agent adapter"):
             _get_adapter("does-not-exist")
+
+    def test_threads_cmd_into_adapter(self):
+        adapter = _get_adapter("claude-code", cmd="/opt/claude")
+        assert isinstance(adapter, ClaudeCodeAdapter)
+        assert adapter.cmd == "/opt/claude"
+
+    def test_threads_model_into_adapter(self):
+        adapter = _get_adapter("claude-code", model="claude-haiku-4-5")
+        assert isinstance(adapter, ClaudeCodeAdapter)
+        assert adapter.model == "claude-haiku-4-5"
+
+
+class TestValidPermissionModes:
+    def test_contains_expected_modes(self):
+        assert "acceptEdits" in VALID_PERMISSION_MODES
+        assert "auto" in VALID_PERMISSION_MODES
+        assert "bypassPermissions" in VALID_PERMISSION_MODES
+
+    def test_does_not_contain_invalid(self):
+        assert "foobar" not in VALID_PERMISSION_MODES
+
+
+class TestTaskExists:
+    def test_returns_true_for_existing_task(self, tmp_path):
+        _setup_project(tmp_path)
+        assert _task_exists(tmp_path, "p1-t1") is True
+
+    def test_returns_false_for_missing_task(self, tmp_path):
+        _setup_project(tmp_path)
+        assert _task_exists(tmp_path, "p99-t99") is False
 
 
 class TestTranscriptsDir:
@@ -246,8 +303,12 @@ class TestRunTask:
 
     def test_run_task_missing_prompt(self, tmp_path):
         _setup_project(tmp_path)
+        # Remove the prompt file to simulate a task with no generated prompt.
+        from scopewrite.state import STATE_DIR as _STATE_DIR
+        prompt_file = tmp_path / _STATE_DIR / "prompts" / "p1" / "p1-t1.md"
+        prompt_file.unlink()
         with pytest.raises(RuntimeError, match="No prompt found"):
-            run_task(tmp_path, "p99-t99")
+            run_task(tmp_path, "p1-t1")
 
     def test_run_task_adapter_not_available(self, tmp_path):
         _setup_project(tmp_path)
@@ -296,3 +357,55 @@ class TestRunTask:
         row = conn.execute("SELECT status FROM tasks WHERE task_id = 'p1-t1'").fetchone()
         conn.close()
         assert row["status"] == "done"
+
+    def test_run_task_invalid_permission_mode(self, tmp_path):
+        _setup_project(tmp_path)
+        with pytest.raises(RuntimeError, match="Invalid permission mode"):
+            run_task(tmp_path, "p1-t1", permission_mode="badMode")
+
+    def test_run_task_missing_task_in_db(self, tmp_path):
+        _setup_project(tmp_path)
+        with pytest.raises(RuntimeError, match="not found in the database"):
+            run_task(tmp_path, "p99-t99", permission_mode="acceptEdits")
+
+        # No run row or task state mutation should have occurred.
+        assert list_runs(tmp_path) == []
+
+    def test_run_task_uses_configured_cmd(self, tmp_path):
+        _setup_project(tmp_path)
+        mock_proc = self._mock_popen([], returncode=0)
+
+        with (
+            patch("scopewrite.runner.ClaudeCodeAdapter.check_available", return_value=True),
+            patch("subprocess.Popen", return_value=mock_proc) as mock_popen,
+        ):
+            run_task(tmp_path, "p1-t1", claude_code_cmd="/opt/claude")
+
+        called_cmd = mock_popen.call_args[0][0]
+        assert called_cmd[0] == "/opt/claude"
+
+    def test_run_task_timeout(self, tmp_path):
+        _setup_project(tmp_path)
+        mock_proc = self._mock_popen(["line1\n"], returncode=0)
+        # First wait raises TimeoutExpired; subsequent waits (after kill) succeed.
+        mock_proc.wait = MagicMock(
+            side_effect=[subprocess.TimeoutExpired(cmd="claude", timeout=1), None, None]
+        )
+        mock_proc.terminate = MagicMock()
+
+        with (
+            patch("scopewrite.runner.ClaudeCodeAdapter.check_available", return_value=True),
+            patch("subprocess.Popen", return_value=mock_proc),
+        ):
+            with pytest.raises(RuntimeError, match="timed out after 1s"):
+                run_task(tmp_path, "p1-t1", timeout_seconds=1)
+
+        runs = list_runs(tmp_path)
+        assert runs[0]["status"] == "failed"
+        mock_proc.terminate.assert_called_once()
+
+        # Transcript should contain the timeout marker.
+        t_dir = transcripts_dir(tmp_path) / "p1-t1"
+        transcripts = list(t_dir.glob("*.txt"))
+        assert len(transcripts) == 1
+        assert "[TIMEOUT" in transcripts[0].read_text()
