@@ -13,6 +13,7 @@ from scopewrite.commands.blueprint import (
 from scopewrite.commands.commit import cmd_commit_list, cmd_commit_task
 from scopewrite.commands.doctor import cmd_doctor
 from scopewrite.commands.init import cmd_init
+from scopewrite.commands.scan import cmd_scan
 from scopewrite.commands.new import cmd_new
 from scopewrite.commands.plan import cmd_plan_approve, cmd_plan_generate, cmd_plan_list
 from scopewrite.commands.prompts import cmd_prompts_generate, cmd_prompts_list, cmd_prompts_show
@@ -107,6 +108,12 @@ def scaffold(
 ) -> None:
     """Create a new project from a stack preset (quick, no guided flow)."""
     cmd_scaffold(name=name, stack_id=stack)
+
+
+@app.command("scan")
+def scan() -> None:
+    """Scan the repo to detect stack, languages, and infer validation commands."""
+    cmd_scan()
 
 
 @app.command("doctor")
