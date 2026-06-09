@@ -1,124 +1,131 @@
-# UX Improvements — Implementation Guide
+# UX Improvements Implementation Guide
 
-Each section is a self-contained implementation unit. Work on one at a time.
+Last reviewed: 2026-06-09
 
----
+This guide reflects the current implementation status. Completed items are retained for context; open items are the remaining implementation units.
 
-## Improvement 1: Ollama Spinner + Token Count
+## Completed: Ollama Spinner + Token Count
 
-**Scope:** `blueprint.py` — `_stream_ollama` method only.
+**Status:** Implemented in `blueprint.py:_stream_ollama`.
 
-**What to do:**
-- Wrap the token-yielding loop in a `rich.live.Live` context.
-- Display a spinner, elapsed time, and a running token count while tokens stream.
-- After the final `done` chunk, print tokens/sec using `eval_count` and `eval_duration` from the response.
+Current behavior:
 
-**Key facts:**
-- `rich` is already a dependency — no new packages needed.
-- The final chunk from Ollama (`done: true`) contains `eval_count` (tokens generated) and `eval_duration` (nanoseconds).
-- `_stream_ollama` is called from `commands/blueprint.py` and `commands/plan.py` — do not change callers; contain all changes inside `_stream_ollama`.
+- Uses `rich.live.Live` with a spinner.
+- Shows elapsed time and generated token count while streaming.
+- Prints final tokens/sec when Ollama provides `eval_count` and `eval_duration`.
+- Keeps yielded token output unchanged for callers.
 
-**Acceptance criteria:**
-- A spinner with elapsed time is visible while Ollama streams.
-- Token count updates live during streaming.
-- Tokens/sec is printed when generation completes.
-- Yielded text output is unchanged — callers receive the same strings as before.
+## Completed: Claude Code Spinner For Blueprint/Plan Generation
 
----
+**Status:** Implemented in `blueprint.py:_stream_claude_code`.
 
-## Improvement 2: Claude Code CLI Spinner (Blueprint/Plan Generation)
+Current behavior:
 
-**Scope:** `blueprint.py` — `_stream_claude_code` method and its callers in `commands/blueprint.py` and `commands/plan.py`.
+- Streams stdout line-by-line.
+- Shows a Rich spinner with elapsed generation time.
+- Leaves blueprint and plan command behavior unchanged aside from visual feedback.
 
-**What to do:**
-- Wrap the stdout line-yielding loop in `_stream_claude_code` with a `rich.live.Live` spinner showing elapsed time.
-- Streamed text lines can print normally while the status line updates above them, or scroll inside a `rich.panel.Panel`.
+## Completed: `--output-format stream-json` Live Events For Task Execution
 
-**Key facts:**
-- `_stream_claude_code` (`blueprint.py:198`) already yields lines from subprocess stdout.
-- This is blueprint/plan generation only — not task execution (`runner.py`). Do not touch `runner.py` here.
+**Status:** Implemented in `runner.py`.
 
-**Acceptance criteria:**
-- A spinner with elapsed time is visible while Claude Code generates a blueprint or plan.
-- Output lines are still printed as they arrive.
-- Behavior in `commands/blueprint.py` and `commands/plan.py` is unchanged beyond the visual indicator.
+Current behavior:
 
----
+- `ClaudeCodeAdapter.build_command` includes `--output-format stream-json`.
+- `run_task` parses newline-delimited JSON when possible.
+- Assistant text is printed live.
+- Tool-use events are displayed as concise `[tool]` lines.
+- Non-JSON output is still printed and saved.
+- Stored transcripts are reconstructed as readable text, redacted, and truncated.
+- Exit-code handling remains based on the process return code.
 
-## Improvement 3: `--output-format stream-json` Live Events (Task Execution)
+## Completed: Auto-Accept Edits
 
-**Scope:** `runner.py` — `ClaudeCodeAdapter.build_command` and `run_task`.
+**Status:** Implemented through configurable permission mode.
 
-**What to do:**
-1. In `build_command`, add `--output-format stream-json` to the command.
-2. In `run_task`, parse the newline-delimited JSON event stream instead of writing raw stdout.
-3. For each event, print a human-readable status line:
-   - `tool_use` → `Running tool: <name>  →  <input summary>`
-   - `assistant` text → print as before (streaming output)
-   - `tool_result` → optionally suppress or show a brief result indicator
-4. Reconstruct the transcript from parsed events (since raw stdout is now JSON, not plain text). Save the reconstructed transcript where the current code saves raw stdout.
+Current behavior:
 
-**Key facts:**
-- Current: `run_task` (`runner.py:100`) writes raw stdout directly to `sys.stdout.write` and saves it as the transcript.
-- `--output-format stream-json` with `--print` emits newline-delimited JSON with types: `assistant`, `tool_use`, `tool_result`, `result`.
-- `result` block contains the exit code.
-- The transcript reconstruction must capture the same logical content as the current raw stdout save.
+- Default Claude permission mode is `acceptEdits`.
+- `ClaudeCodeAdapter.build_command` includes `--permission-mode <mode>`.
+- Valid modes are `acceptEdits`, `auto`, and `bypassPermissions`.
 
-**Acceptance criteria:**
-- During task execution, status lines show what tool Claude is running and with what input.
-- The saved transcript is human-readable (reconstructed from events), not raw JSON.
-- Exit code handling is unchanged.
+## Completed: Permission Mode As Config And CLI Option
 
----
+**Status:** Implemented in `config.py`, `cli.py`, `commands/run.py`, and `runner.py`.
 
-## Improvement 4: Auto-Accept Edits (`--permission-mode acceptEdits`)
+Current behavior:
 
-**Scope:** `runner.py` — `ClaudeCodeAdapter.build_command` only. One-line change.
+- Persistent config key: `agent.claude_permission_mode`
+- CLI flag: `sw run task <task-id> --permission-mode <mode>`
+- CLI flag: `sw run next --permission-mode <mode>`
+- Default: `acceptEdits`
+- Runner rejects invalid values before launching Claude.
+- Run command prints the selected permission mode and configured timeout.
+
+## Open: Manual Approval Bridge
+
+**Scope:**
+
+- New process layer, likely `src/scopewrite/agent_process.py`.
+- `runner.py`
+- `commands/run.py`
+- Tests with fake subprocesses.
+- Manual verification notes for real Claude Code behavior.
 
 **What to do:**
-- Add `--permission-mode acceptEdits` to the command returned by `build_command`.
 
-**Before:**
-```python
-return ["claude", "-p", prompt]
-```
-
-**After:**
-```python
-return ["claude", "-p", "--permission-mode", "acceptEdits", prompt]
-```
+1. Start agent subprocesses with stdin attached.
+2. Detect recognized command-approval prompts from structured events or conservative text matching.
+3. Present the command and risk to the user through the ScopeWrite CLI.
+4. Send the agent-specific approve or deny response to stdin.
+5. Deny or fail clearly on timeout and non-interactive runs.
+6. Write approval audit lines to transcripts after redaction.
 
 **Key facts:**
-- `acceptEdits` auto-accepts file writes but still prompts for shell commands — this is the safe default.
-- Do not use `bypassPermissions` here; that is reserved for a config option (Improvement 5).
-- This is the highest-priority fix: without it, headless task runs hang waiting for permission prompts.
+
+- `acceptEdits` handles file edits but can still prompt for shell commands.
+- ScopeWrite currently reads stdout but does not bridge approval responses into stdin.
+- `agent.run_timeout_seconds` can prevent indefinite hangs, but it is not a substitute for prompt handling.
+- The detailed design lives in `docs/manual-approval-bridge-blueprint.md`.
 
 **Acceptance criteria:**
-- `sw run` no longer hangs waiting for file-edit permission prompts.
-- Shell command prompts are still shown (not auto-bypassed).
 
----
+- A mocked Claude Code approval prompt causes ScopeWrite to ask for approval.
+- Approval writes the configured approve response to the child process.
+- Denial writes the configured deny response when possible and marks the run failed if the agent exits non-zero.
+- Non-interactive or timed-out prompts fail clearly instead of hanging.
+- Approval decisions appear in transcripts after redaction.
+- Existing run success, failure, timeout, stream-json, and transcript tests still pass.
 
-## Improvement 5: Permission Mode as Config Option
+## Open: Richer Tool-Event Display
 
-**Scope:** `config.py` (`AgentConfig` dataclass), `runner.py` (`build_command`, `run_task`), and the `sw run` CLI entry point.
+**Scope:** `runner.py` display logic only unless transcript structure changes.
 
 **What to do:**
-1. Add `claude_permission_mode: str = "acceptEdits"` to `AgentConfig` in `config.py`.
-2. Update `build_command` to accept and use the permission mode:
-   ```python
-   def build_command(self, prompt: str, permission_mode: str = "acceptEdits") -> list[str]:
-       return ["claude", "-p", "--permission-mode", permission_mode, prompt]
-   ```
-3. In `run_task`, read `permission_mode` from the adapter/config and pass it to `build_command`.
-4. Expose `--permission-mode` as a CLI flag on `sw run`, defaulting to the value in `AgentConfig`.
 
-**Key facts:**
-- Valid values: `acceptEdits`, `auto`, `bypassPermissions`.
-- Default must be `acceptEdits` — do not default to `bypassPermissions`.
-- This builds on Improvement 4; implement 4 first (or merge them if doing in one pass).
+- Add elapsed-time status for long tool calls.
+- Show tool-result success/failure summaries without dumping full output.
+- Improve summaries for common tools such as Bash, Read, Write, Edit, and MultiEdit.
+- Keep transcript output readable and bounded.
 
 **Acceptance criteria:**
-- `sw run --permission-mode bypassPermissions` runs fully autonomously.
-- `sw run` with no flag uses `acceptEdits` from config default.
-- The mode can be set persistently in the project config file.
+
+- Users can tell which long-running tool is active.
+- Large tool outputs do not flood the terminal by default.
+- Stored transcripts remain human-readable and redacted.
+
+## Open: Manual Smoke-Test Notes
+
+**Scope:** Documentation only.
+
+**What to do:**
+
+- Record tested Claude Code CLI version.
+- Verify behavior for `acceptEdits`, `auto`, and `bypassPermissions`.
+- Verify whether shell approval prompts are emitted through stdout/stderr and whether stdin piping is sufficient or PTY support is required.
+- Record any command examples used for verification.
+
+**Acceptance criteria:**
+
+- Future approval-bridge work is based on observed CLI behavior, not assumptions.
+- Manual notes are separate from normal CI-safe tests.

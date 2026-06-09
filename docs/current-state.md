@@ -1,26 +1,28 @@
 # ScopeWrite Current Repo State
 
-Last reviewed: 2026-06-08
+Last reviewed: 2026-06-09
 
-This document describes the current working tree, including local uncommitted files and modifications. It is an implementation snapshot, not a product roadmap.
+This document describes the current working tree. It is an implementation snapshot, not a product roadmap.
 
 ## Summary
 
-ScopeWrite is a Python CLI for creating and driving local-first SaaS demo projects. The CLI command is `sw`, backed by Typer and Rich. Project state is stored inside a `.scopewrite/` directory in each managed project, with YAML files for human-readable state and a SQLite database for structured tracking.
+ScopeWrite is a Python CLI for creating and driving local-first SaaS demo projects. The CLI command is `sw`, backed by Typer and Rich. Project state is stored inside a `.scopewrite/` directory in each managed project, with YAML files for human-readable artifacts and a SQLite database for structured tracking.
 
 The repo currently has a functional end-to-end skeleton for:
 
 - Creating or initializing ScopeWrite projects.
 - Scaffolding a React/Vite frontend, Express/TypeScript backend, PostgreSQL/Prisma app template.
-- Generating and approving blueprint documents through the Anthropic Claude API.
-- Generating and approving a phase/task implementation plan from approved blueprints.
+- Generating blueprint documents with Ollama, Anthropic API, Claude Code, or Codex.
+- Approving blueprints, including optional auto-approval through safety config.
+- Generating an implementation plan from approved blueprints with Ollama, Anthropic API, Claude Code, or Codex.
+- Approving the plan, including optional auto-approval through safety config.
 - Generating per-task prompt files from the approved plan.
-- Running tasks through a Claude Code adapter and recording transcripts.
-- Running validation commands and recording results.
+- Running tasks through a Claude Code adapter and recording redacted, size-bounded transcripts.
+- Running validation commands with timeout, shell-mode, redaction, and output-size controls.
 - Auditing task output through git diff and transcript display.
 - Committing task changes through a gated `sw commit task` flow.
 
-The automated test suite currently passes: `120 passed in 4.76s` from `pytest`.
+The automated test suite currently passes: `318 passed in 11.53s` from `python -m pytest`.
 
 ## Package Shape
 
@@ -36,14 +38,20 @@ Primary dependencies:
 - `typer` for the CLI.
 - `rich` for terminal output.
 - `pyyaml` for YAML state.
-- `pydantic` and `pydantic-settings` for configuration and preset models.
-- `anthropic` for Claude-backed blueprint and plan generation.
+- `pydantic` and `pydantic-settings` for configuration models.
+- `anthropic` for Anthropic API-backed blueprint and plan generation.
 
 Development commands are configured through Hatch:
 
 - `hatch run test`
 - `hatch run lint`
 - `hatch run typecheck`
+
+Current local check status:
+
+- `python -m pytest` passes: `318 passed in 11.53s`.
+- `ruff check src tests` fails on 5 unused imports in tests.
+- `mypy src` could not run in the active environment because `mypy` is not installed.
 
 ## CLI Surface
 
@@ -53,7 +61,7 @@ Top-level commands:
 - `sw new` runs the guided SaaS app creation flow.
 - `sw scaffold` creates a project directly from a stack preset.
 - `sw doctor` checks local tool availability.
-- `sw status` shows profile, blueprint, and task status.
+- `sw status` shows profile, blueprint, plan, task, validation, and commit status.
 - `sw audit <task-id>` shows git changes and the last transcript for a task.
 
 Subcommands:
@@ -65,6 +73,8 @@ Subcommands:
 - `sw run task|next|list`
 - `sw validate run|list`
 - `sw commit task|list`
+
+Project-root discovery is centralized in `scopewrite.commands._helpers.require_project_root`.
 
 ## State Model
 
@@ -78,10 +88,11 @@ Every managed project has a `.scopewrite/` directory. Initialization creates the
 - `.scopewrite/runs/`
 - `.scopewrite/prompts/`
 
-Projects created through `sw new` or `sw scaffold` also get `.scopewrite/intake.yml`, which is used by blueprint generation.
+Projects created through `sw new` or `sw scaffold` also get `.scopewrite/intake.yml`, which is used by blueprint generation. Task transcripts are written lazily under `.scopewrite/transcripts/<task-id>/`.
 
 The SQLite schema currently tracks:
 
+- `schema_version`
 - `projects`
 - `phases`
 - `tasks`
@@ -90,7 +101,7 @@ The SQLite schema currently tracks:
 - `validations`
 - `commits`
 
-The DB is initialized lazily through `scopewrite.db.schema.init_db`.
+Fresh databases initialize at schema version 2. The v2 schema adds status `CHECK` constraints and keeps `tasks.phase_id` as the stable phase slug rather than a foreign key to the `phases.id` row ID. Existing v1 databases are migrated through `scopewrite.db.schema.migrate_db`.
 
 ## Configuration
 
@@ -104,12 +115,36 @@ The CLI callback ensures the global config exists before commands run.
 Important defaults:
 
 - Preferred agent: `claude-code`
+- Blueprint generator: `ollama`
+- Plan generator: `ollama`
+- Run adapter: `claude-code`
+- Commit generator: `ollama`
 - Claude Code command: `claude`
 - Codex command: `codex`
-- Anthropic model: `claude-opus-4-8`
+- Ollama host/model: `http://localhost:11434` / `llama3`
+- Anthropic blueprint and plan model: `claude-sonnet-4-6`
+- Claude Code run model: `claude-sonnet-4-6`
+- Claude permission mode: `acceptEdits`
 - Anthropic max tokens: `4096`
-- Validation command: empty until configured
+- Run timeout: disabled by default
+- Transcript max size: `5_000_000` bytes
+- Validation timeout: `60` seconds
+- Validation max stored output: `1_000_000` bytes
+- Validation shell mode: disabled by default
 - Safety gates enabled for blueprint approval, task approval, and commit approval
+
+Supported blueprint/plan generators are validated against:
+
+- `anthropic`
+- `claude-code`
+- `codex`
+- `ollama`
+
+Supported task run adapters:
+
+- `claude-code`
+
+The `codex` generator path exists for blueprint and plan generation only. There is no Codex task runner adapter yet.
 
 ## Templates And Presets
 
@@ -129,7 +164,11 @@ The React/Express/Postgres scaffold creates:
 - A git repository.
 - ScopeWrite project state.
 
-The generated README includes local setup steps for frontend, backend, PostgreSQL, Prisma migration, and health checks.
+Scaffold creation now renders into a temporary sibling directory, initializes git and ScopeWrite state there, then renames it to the final project path. Failed scaffolds clean up the temporary directory.
+
+Template rendering copies binary files without text decoding and fails if unresolved `{{PLACEHOLDER}}` values remain in rendered text.
+
+The generated `.gitignore` excludes dependency folders, build outputs, `.env`, logs, `.scopewrite/state.db`, `.scopewrite/transcripts/`, and `.scopewrite/prompts/`. Planning artifacts such as `.scopewrite/blueprints/`, `.scopewrite/plan.yml`, and `.scopewrite/intake.yml` are intentionally left available for source control.
 
 ## Functional Workflow
 
@@ -143,7 +182,7 @@ The generated README includes local setup steps for frontend, backend, PostgreSQ
 
 ### 2. Generate Blueprints
 
-`sw blueprint generate` reads `.scopewrite/intake.yml` and streams seven Markdown blueprint documents from the Anthropic API:
+`sw blueprint generate` reads `.scopewrite/intake.yml` and streams seven Markdown blueprint documents:
 
 - `product.md`
 - `demo-scope.md`
@@ -155,19 +194,23 @@ The generated README includes local setup steps for frontend, backend, PostgreSQ
 
 Generated files are written to `.scopewrite/blueprints/`.
 
-This requires:
+The default generator is local Ollama. CLI flags can override the configured default:
 
-- The `anthropic` Python package.
-- `ANTHROPIC_API_KEY` in the environment.
-- Network access to the Anthropic API.
+- `--claude` uses the Anthropic API.
+- `--codex` uses the Codex CLI in a temporary directory.
+- `--ollama` uses local Ollama.
 
-`sw blueprint approve` records approved blueprints in SQLite. Planning only reads approved blueprints.
+Only one generator flag may be provided at a time. Invalid configured generator values fail with a clear error.
+
+`sw blueprint approve` records approved blueprints in SQLite. Planning only reads approved blueprints. When `safety.require_blueprint_approval=false`, generated blueprints are auto-approved.
 
 ### 3. Generate And Approve A Plan
 
-`sw plan generate` loads approved blueprints, asks Claude for YAML, parses it into phases/tasks, writes `.scopewrite/plan.yml`, and persists phases/tasks to SQLite.
+`sw plan generate` loads approved blueprints, asks the selected generator for YAML, parses and validates the plan shape, writes `.scopewrite/plan.yml`, and persists phases/tasks to SQLite.
 
-`sw plan approve` marks `plan.yml` as approved and updates phase status in the DB.
+Plan parsing accepts common model-output wrappers such as markdown fences, preamble before `phases:`, bare phase lists, and `<think>...</think>` blocks, but validates the final structure. Phase/task IDs must be unique and use only letters, digits, hyphens, or underscores.
+
+`sw plan approve` marks `plan.yml` as approved and updates phase status in the DB. When `safety.require_task_approval=false`, generated plans are auto-approved.
 
 ### 4. Generate Task Prompts
 
@@ -190,11 +233,13 @@ Each prompt includes:
 
 `sw run task <task-id>` and `sw run next` require an approved plan and generated prompts.
 
-The only implemented adapter is `claude-code`. It checks `claude --version` and runs:
+The only implemented adapter is `claude-code`. It checks the configured Claude command with `--version` and runs:
 
 ```bash
-claude -p "<task prompt>"
+claude -p --output-format stream-json --permission-mode <mode> --model <model> "<task prompt>"
 ```
+
+The configured default permission mode is `acceptEdits`. Valid modes are `acceptEdits`, `auto`, and `bypassPermissions`.
 
 Task execution records:
 
@@ -202,11 +247,15 @@ Task execution records:
 - A transcript at `.scopewrite/transcripts/<task-id>/<timestamp>.txt`.
 - Task status transitions: `in_progress`, then `done` or `failed`.
 
-The `codex` and `manual` agent config options exist in configuration, but no runner adapters are implemented for them yet.
+The runner parses Claude Code `stream-json` events. Assistant text is streamed to stdout, tool-use events are displayed as concise `[tool]` lines, and raw JSON result/tool-result events are suppressed from display. Stored transcript content is redacted and truncated to the configured byte limit.
+
+The runner validates that the task exists in the DB before launching Claude. It can enforce `agent.run_timeout_seconds`; timed-out runs terminate the child process, write a timeout marker, and mark the task/run failed.
+
+The `manual` preferred-agent config value exists, but no manual task adapter is implemented. Codex exists for blueprint/plan generation, not task execution.
 
 ### 6. Validate
 
-`sw validate run` executes a shell command in the project root, streams output, and records the result in SQLite.
+`sw validate run` executes a validation command in the project root, streams output, redacts and truncates stored output, and records the result in SQLite.
 
 The command can come from:
 
@@ -215,18 +264,23 @@ The command can come from:
 
 Without either, validation exits with an error.
 
+By default, validation uses `shlex.split` and `shell=False`. Shell features require `validation.shell=true`. Timeout and stored-output limits come from `validation.timeout_seconds` and `validation.max_output_bytes`.
+
 ### 7. Audit
 
 `sw audit <task-id>` displays:
 
+- `git status --short`
 - `git diff --stat HEAD`
 - The most recent transcript for the task
 
 With `--full`, it also displays the full git diff and the full transcript.
 
+Git read helpers now report non-zero git command failures instead of treating them as empty output.
+
 ### 8. Commit
 
-`sw commit task <task-id>` stages all changes with `git add -A`, commits them, and records the commit in SQLite.
+`sw commit task <task-id>` verifies the task exists, builds or accepts a commit message, shows a categorized status summary, stages all changes with `git add -A`, commits them, and records the commit in SQLite.
 
 The default commit message is:
 
@@ -234,40 +288,47 @@ The default commit message is:
 feat(<task-id>): <task title>
 ```
 
-The command has an approval prompt unless `--yes` is passed or commit approval is disabled in config.
+If `agent.commit_generator=ollama`, ScopeWrite tries to generate a one-line conventional commit message from the current status and diff, then falls back to the default message if Ollama is unavailable.
+
+Before committing, the command displays staged, unstaged, and untracked files and warns if known local ScopeWrite state files would be committed. The command has an approval prompt unless `--yes` is passed or commit approval is disabled in config.
+
+The commit flow still stages the whole working tree; it does not yet support task-aware or path-selected staging.
 
 ## What Is Currently Tested
 
 The test suite covers the main non-network behavior:
 
 - Config loading and global/project merge behavior.
+- Safety flag behavior for blueprint, plan, and commit approval gates.
 - Project state initialization and profile loading.
 - Preset definitions.
-- Template rendering and scaffold creation.
-- Blueprint specs, intake loading, and blueprint file writes.
-- Plan parsing, saving, loading, approval, and DB persistence.
+- Template rendering, binary handling, unresolved placeholder failure, and scaffold creation.
+- Blueprint specs, intake loading, generator validation, and blueprint file writes.
+- Plan parsing, validation, saving, loading, approval, and DB persistence.
 - Prompt generation and prompt lookup.
-- Claude Code adapter command construction and availability checks.
-- Task run bookkeeping, transcript writes, task status changes, and run history.
-- Validation command execution and result storage.
-- Git helper behavior and commit recording.
+- Claude Code adapter command construction, configured command/model, permission mode validation, availability checks, stream-json parsing, timeout handling, transcript writes, task status changes, and run history.
+- Validation command execution, timeout handling, shell mode, redaction, output truncation, and result storage.
+- Git helper behavior, status summarization, git failure reporting, commit recording, and commit command gating.
 - Audit helpers for git diff/status and transcript retrieval.
+- Schema versioning, migrations, status constraints, and transaction rollback.
+- CLI integration coverage for core list/status/generate/approval flows and not-in-project behavior.
 
-Networked Claude calls are not exercised as real API calls in tests.
+Networked Anthropic, Ollama, Claude Code, and Codex calls are not exercised as real external calls in normal tests.
 
 ## Current Limitations
 
 - Only the React/Express/Postgres template is scaffoldable. The Django preset is declared but has no template files.
-- Blueprint and plan generation depend on Anthropic API availability and `ANTHROPIC_API_KEY`.
+- The default blueprint and plan generator is Ollama, so out-of-the-box generation requires a local Ollama server and model unless config or CLI flags select another generator.
+- Anthropic generation requires the `anthropic` Python package, `ANTHROPIC_API_KEY`, and network access.
+- Claude Code and Codex generator paths require those CLIs to be installed.
 - Task execution only supports the Claude Code adapter.
-- Validation is generic shell execution; there is no preset-aware validation orchestration yet.
+- ScopeWrite does not yet bridge interactive agent approval prompts through stdin. `acceptEdits` handles file edits, but shell-command approvals can still require an interactive terminal unless `auto`/`bypassPermissions` or timeouts are configured.
+- Validation is generic command execution; there is no preset-aware validation orchestration yet.
 - `sw commit task` stages all working tree changes, not only files related to a task.
 - Plan approval marks phases approved, but individual task approval remains stored as `approved = 0`; the current run gate checks plan approval rather than per-task approval.
-- Some command completion messages still say "coming soon" for flows that now exist.
-- The safety configuration includes options that are not all enforced across the full workflow yet.
 
 ## Practical Status
 
-The repo is usable as a local CLI prototype. The core state machine and file generation pipeline are in place and covered by tests. A user can scaffold a supported demo app, generate planning artifacts through Claude, approve them, create task prompts, run Claude Code against those prompts, validate the result, audit the transcript and diff, and commit the task.
+The repo is usable as a local CLI prototype. The core state machine and file generation pipeline are in place and covered by tests. A user can scaffold a supported demo app, generate planning artifacts, approve them or configure auto-approval, create task prompts, run Claude Code against those prompts, validate the result, audit the transcript and diff, and commit the task.
 
-The most important remaining work is broadening adapter support, tightening task-level approval semantics, adding scaffold templates for declared presets, and making validation/commit behavior more task-aware.
+The most important remaining work is broadening adapter support, adding a manual approval bridge for agent prompts, adding scaffold templates for declared presets, and making validation/commit behavior more task-aware.

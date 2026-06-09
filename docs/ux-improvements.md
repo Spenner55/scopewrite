@@ -1,117 +1,83 @@
 # UX Improvement Analysis
 
-## 1. Progress Indicators for Ollama and Claude Code CLI
+Last reviewed: 2026-06-09
 
-### Ollama
+This document tracks UX improvements around generation and task-run visibility. Several originally proposed improvements have now landed; remaining work is focused on approval prompts and richer status display.
 
-Ollama already streams tokens one at a time via the `/api/generate` endpoint (`blueprint.py:_stream_ollama`). The API doesn't expose percent-complete mid-run, so a true progress bar isn't possible. What *is* easy:
+## Current Implemented State
 
-- **Spinner + elapsed time** — wrap the token loop in a `rich.live.Live` context (rich is already a dependency)
-- **Token counter** — accumulate yielded tokens and display the running count
-- **Tokens/sec** — the final `done` chunk includes `eval_count` and `eval_duration`, so you can print throughput at completion
+### Ollama Blueprint/Plan Generation
 
-Effort: **~1 hour**. About 20–30 lines added to `_stream_ollama` or in the callers in `commands/blueprint.py` and `commands/plan.py`.
+`blueprint.py:_stream_ollama` streams tokens from the Ollama `/api/generate` endpoint and now displays:
 
-### Claude Code CLI — Blueprint/Plan Generation
+- A Rich spinner.
+- Elapsed time.
+- Running token count.
+- Final tokens/sec when Ollama returns `eval_count` and `eval_duration`.
 
-`_stream_claude_code` (`blueprint.py:198`) already yields lines as they stream from stdout. Adding a `rich` spinner with elapsed time around that loop is trivial. The text output can scroll inside a `rich.panel.Panel` or print normally while a status line updates above it.
+The streamed text yielded to callers is still the generated content.
 
-Effort: **~1 hour**.
+### Claude Code Blueprint/Plan Generation
 
-### Claude Code CLI — Task Execution
+`blueprint.py:_stream_claude_code` streams stdout line-by-line and displays a Rich spinner with elapsed time while generation runs.
 
-`run_task` (`runner.py:100`) streams stdout directly to `sys.stdout.write`. The challenge here is that `rich`'s `Live` display conflicts with raw writes to stdout — you'd need to route output through `console.print` instead. Still straightforward, just requires threading the `Console` object through.
+This applies to blueprint and plan generation when the selected generator is `claude-code`.
 
-Effort: **~2 hours**.
+### Claude Code Task Execution
 
-### Streaming What Claude Code Is Actually Doing
+`runner.py:ClaudeCodeAdapter.build_command` now runs Claude Code task execution with:
 
-This is the highest-value option. Claude Code supports `--output-format stream-json` with `--print`, which emits newline-delimited JSON events for each step in real time:
-
-- `assistant` messages (text being generated)
-- `tool_use` blocks (`{"type": "tool_use", "name": "Bash", "input": {"command": "..."}}`)
-- `tool_result` blocks
-- Final `result` block with exit code
-
-You'd change `build_command` in `ClaudeCodeAdapter` (`runner.py:38`) to add `--output-format stream-json`, then parse the event stream in `run_task` to display status lines like:
-
-```
-  Running tool: Bash  →  git status
-  Reading file: src/app.py
-  Writing file: src/routes/auth.py
+```bash
+claude -p --output-format stream-json --permission-mode <mode> --model <model> "<task prompt>"
 ```
 
-The main wrinkle: the current code saves raw stdout as the transcript. With `stream-json`, you'd reconstruct the transcript from the parsed events.
+`runner.py:run_task` parses newline-delimited stream-json events:
 
-Effort: **~3–4 hours**.
+- Assistant text is printed live.
+- Tool-use events are rendered as concise `[tool] <name>(<summary>)` lines.
+- Raw JSON `tool_result` and `result` events are suppressed from display.
+- The saved transcript is reconstructed as human-readable text, redacted, and truncated to `agent.transcript_max_bytes`.
 
----
+### Permission Mode
 
-## 2. Auto-Accepting Edits in Claude Code CLI
+Claude Code permission mode is configurable:
 
-### The Problem
+- Config key: `agent.claude_permission_mode`
+- CLI flag: `sw run task <task-id> --permission-mode <mode>`
+- Valid values: `acceptEdits`, `auto`, `bypassPermissions`
+- Default: `acceptEdits`
 
-When `run_task` calls `claude -p <prompt>` (`runner.py:39`), Claude Code runs in non-interactive print mode. By default it still prompts for permission on file writes and shell commands — which blocks a headless run indefinitely.
+The run command warns about unknown/interactive modes and offers to upgrade to `acceptEdits`, while the runner itself rejects modes outside the supported set.
 
-### The Fix
+## Remaining UX Gaps
 
-Claude Code exposes `--permission-mode` with these relevant values:
+### Manual Approval Bridge
 
-| Mode | Behavior |
-|------|----------|
-| `acceptEdits` | Auto-accepts file edits; still prompts for shell commands |
-| `auto` | Auto-approves most operations |
-| `bypassPermissions` | Skips all permission checks (equivalent to `--dangerously-skip-permissions`) |
+`acceptEdits` auto-accepts file edits, but shell commands can still require Claude Code approval. ScopeWrite currently does not attach an approval-aware stdin bridge, so a shell approval prompt can still hang unless:
 
-The change is a single line in `ClaudeCodeAdapter.build_command` (`runner.py:38`):
+- The run is interactive and the child CLI can read from the terminal.
+- The user configures `agent.run_timeout_seconds`.
+- The user selects `auto` or `bypassPermissions`.
 
-```python
-# Before
-return ["claude", "-p", prompt]
+The detailed design for fixing this is in `docs/manual-approval-bridge-blueprint.md`.
 
-# After — accept edits, still gate on shell commands
-return ["claude", "-p", "--permission-mode", "acceptEdits", prompt]
-```
+### Richer Stream-Json Event Display
 
-Or, to go fully autonomous:
+The current stream-json display is intentionally compact. Possible improvements:
 
-```python
-return ["claude", "-p", "--permission-mode", "bypassPermissions", prompt]
-```
+- Show tool results as success/failure summaries without dumping large output.
+- Display file read/write actions with clearer labels.
+- Add elapsed time and active tool status during long tool calls.
+- Preserve a more structured transcript format while keeping the stored file readable.
 
-### Making It Configurable
+### Non-Interactive Run Safety
 
-The permission mode should be a config option rather than hardcoded. The `AgentConfig` dataclass (`config.py`) would get a new field:
+Timeouts prevent indefinite hangs when configured, but there is not yet a first-class non-interactive policy for approval prompts. Once the manual approval bridge exists, CI/non-TTY runs should deny recognized prompts by default and fail with a clear message.
 
-```python
-claude_permission_mode: str = "acceptEdits"  # or "auto" / "bypassPermissions"
-```
+## Recommendations
 
-And `build_command` reads it:
+Highest-value next steps:
 
-```python
-def build_command(self, prompt: str, permission_mode: str = "acceptEdits") -> list[str]:
-    return ["claude", "-p", "--permission-mode", permission_mode, prompt]
-```
-
-`run_task` passes it through from the adapter config.
-
-Effort: **~30 minutes** for a hardcoded `acceptEdits`. **~1–2 hours** to wire it through config properly with a CLI flag (`--permission-mode`) on `sw run`.
-
-### Recommendation
-
-Use `acceptEdits` as the default — it lets Claude write files freely (which is the whole point of the task runner) while still requiring explicit approval for shell commands. Users who want fully autonomous runs can set `bypassPermissions` in config. Avoid hardcoding `bypassPermissions` as the default since it silently executes arbitrary shell commands.
-
----
-
-## Summary
-
-| Improvement | Effort | Value |
-|-------------|--------|-------|
-| Ollama spinner + token count | ~1 hr | Medium |
-| Claude Code spinner (blueprint/plan) | ~1 hr | Low–Medium |
-| `--output-format stream-json` live events | ~3–4 hr | High |
-| Auto-accept edits (`--permission-mode acceptEdits`) | ~30 min | High — required for headless task runs |
-| Permission mode in config | ~1–2 hr | Medium |
-
-The highest-ROI next steps are: **(1)** add `--permission-mode acceptEdits` to `build_command` so tasks can actually run without hanging, and **(2)** add `--output-format stream-json` parsing so the user can see what Claude is doing in real time.
+1. Implement the manual approval bridge for Claude Code shell-command prompts.
+2. Add manual smoke-test notes for real Claude Code prompt behavior in `acceptEdits`, `auto`, and `bypassPermissions`.
+3. Improve stream-json rendering for long-running tool calls after approval handling is reliable.

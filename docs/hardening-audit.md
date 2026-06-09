@@ -1,316 +1,287 @@
 # ScopeWrite Hardening Audit
 
-Last reviewed: 2026-06-08
+Last reviewed: 2026-06-09
 
-This is a structured backlog for hardening and cleanup work found during a full repo audit. Each top-level task is intended to be independent and can be handed to Claude one at a time. If work has internal dependencies, those steps are grouped as subtasks inside one top-level task.
+This is a structured hardening backlog for the current repo state. It keeps completed audit items visible so future work has context, but remaining work is called out explicitly.
 
 ## Current Verification Snapshot
 
-- `pytest` passes: `120 passed in 4.74s`.
-- `ruff check src tests` fails on 13 unused imports.
+- `python -m pytest` passes: `318 passed in 11.53s`.
+- `ruff check src tests` fails on 5 unused imports in tests:
+  - `tests/test_cli_integration.py`: unused `init_db`
+  - `tests/test_git_utils.py`: unused `GitStatusSummary`
+  - `tests/test_planner.py`: unused `_build_phases`
+  - `tests/test_redaction.py`: unused `pytest`
+  - `tests/test_redaction.py`: unused `TRANSCRIPT_TRUNCATION_MARKER`
 - `mypy src` could not run because `mypy` is not installed in the active environment.
+
+## Status Summary
+
+Completed or mostly completed:
+
+- Explicit blueprint/plan generator selection and validation.
+- Safety flags now affect blueprint and plan auto-approval, and commit approval.
+- Validation execution now has shell control, timeout, redaction, and bounded stored output.
+- Git read helpers report failures, commit flow verifies task IDs, and commit UI shows staged/unstaged/untracked files.
+- Plan/profile/intake YAML validation is stricter.
+- DB schema has versioning, status constraints, migrations, and a transaction helper.
+- Claude Code runner respects configured command/model, validates permission mode, supports timeouts, uses stream-json display, and writes redacted/truncated transcripts.
+- Scaffold creation is atomic.
+- Template rendering is binary-safe and fails unresolved placeholders.
+- Project discovery is centralized in `scopewrite.commands._helpers.require_project_root`.
+- CLI-level integration coverage has expanded.
+- Generated project `.gitignore` documents local ScopeWrite state vs planning artifacts.
+
+Still open:
+
+- Clean up lint failures and make type checking reproducible in the active dev environment.
+- Add path-aware commit staging; the current flow still stages all changes with `git add -A`.
+- Add preset-aware validation orchestration.
+- Implement a manual approval bridge for interactive agent prompts.
+- Add Codex or other task runner adapters.
+- Add the missing Django template or remove the declared preset until it is scaffoldable.
+- Decide whether individual task approvals should become first-class gates instead of only plan approval.
 
 ## Task 1: Make Development Checks Reproducible
 
-**Why:** `pyproject.toml` defines `lint` and `typecheck` scripts, but the default Hatch environment only installs pytest-related tools. A clean contributor environment may not have `ruff` or `mypy`, and the current lint command fails on unused imports.
+**Status:** Partially complete.
 
-**Scope:**
-- `pyproject.toml`
-- Unused imports in `src/` and `tests/`
-- Optional: a minimal CI workflow if this repo is meant to run checks on pushes
+`pyproject.toml` now declares `pytest`, `pytest-rich`, `ruff`, `mypy`, and `types-PyYAML` in the Hatch default environment. The active shell still does not have `mypy` installed, and `ruff check src tests` currently fails on 5 unused imports in tests.
 
-**Subtasks:**
-- Add `ruff` and `mypy` to the Hatch default development dependencies.
-- Remove current unused imports reported by `ruff`.
-- Run `hatch run lint`, `hatch run test`, and `hatch run typecheck`.
-- If strict mypy exposes many failures, fix only type issues directly related to current code shape. Do not refactor behavior in this task.
+**Remaining work:**
+
+- Remove the 5 unused imports reported by `ruff`.
+- Run `hatch run lint`, `hatch run test`, and `hatch run typecheck` from a clean environment.
+- Fix strict mypy issues if they appear once the Hatch environment is used.
+- Optional: add CI if checks should run on pushes.
 
 **Acceptance criteria:**
+
 - `hatch run lint` passes.
 - `hatch run test` passes.
-- `hatch run typecheck` runs from the project tooling without requiring globally installed packages.
+- `hatch run typecheck` runs from project tooling without requiring globally installed packages.
 
 ## Task 2: Replace Dynamic Generator Injection With Explicit Generator Selection
 
-**Why:** `cmd_blueprint_generate` and `cmd_plan_generate` inject a non-model `generator` attribute with `cfg.agent.model_copy(update={"generator": ...})`. `stream_blueprint` then reads `agent_cfg.generator`, while `AgentConfig` actually defines `blueprint_generator` and `plan_generator`. This works by accident and weakens type checking.
+**Status:** Complete.
 
-**Scope:**
-- `src/scopewrite/blueprint.py`
-- `src/scopewrite/planner.py`
-- `src/scopewrite/commands/blueprint.py`
-- `src/scopewrite/commands/plan.py`
-- Relevant tests
+`stream_blueprint` and `stream_plan` accept an explicit `generator` argument. Generator values are validated against `anthropic`, `claude-code`, `codex`, and `ollama`. The command layer resolves configured defaults or CLI overrides without injecting a non-model attribute.
 
-**Subtasks:**
-- Change `stream_blueprint` to accept an explicit `generator: str` argument.
-- Change `stream_plan` to accept an explicit `generator: str` argument.
-- Remove all `model_copy(update={"generator": ...})` usage.
-- Validate generator values against a small allowed set: `anthropic`, `claude-code`, `codex`, `ollama`.
-- Add unit tests covering configured defaults and CLI override paths without relying on dynamic attributes.
+**Residual risk:**
 
-**Acceptance criteria:**
-- No code references `agent_cfg.generator`.
-- Invalid generator values fail with a clear error.
-- Existing blueprint and plan generation tests still pass.
+- Real external generator calls are mocked in normal tests; manual smoke tests are still useful for CLI/version compatibility.
 
 ## Task 3: Align Safety Config With Real Command Behavior
 
-**Why:** Several safety settings are present but either unused or misleading. For example, `require_blueprint_approval=false` only changes a message, while plan generation still requires approved blueprints. `require_task_approval=false` also only changes a message, while run/prompt flows still require an approved plan. `block_env_creation` and `git.auto_commit` are currently unused.
+**Status:** Mostly complete.
 
-**Scope:**
-- `src/scopewrite/config.py`
-- `src/scopewrite/commands/blueprint.py`
-- `src/scopewrite/commands/plan.py`
-- `src/scopewrite/commands/prompts.py`
-- `src/scopewrite/commands/run.py`
-- `src/scopewrite/commands/commit.py`
-- Tests for config-driven behavior
+Implemented behavior:
 
-**Subtasks:**
-- Decide and document exact semantics for each safety flag in code comments or help text.
-- If blueprint approval is disabled, either auto-mark generated blueprints approved or let plan generation consume generated blueprints without DB approval.
-- If task approval is disabled, either auto-approve the generated plan or allow prompt/run commands to proceed without the plan approval gate.
-- Either implement `git.auto_commit` and `block_env_creation` or remove them from config until they are supported.
-- Add CLI tests for each safety flag that changes command behavior.
+- `safety.require_blueprint_approval=false` auto-approves generated blueprints in SQLite.
+- `safety.require_task_approval=false` auto-approves generated plans.
+- `safety.require_commit_approval=false` skips the commit confirmation prompt.
 
-**Acceptance criteria:**
-- Every config field in `SafetyConfig` and `GitConfig` affects behavior or is removed.
-- User-facing messages match actual behavior.
-- There are no approval bypasses except those explicitly configured.
+The old unused `block_env_creation` and `git.auto_commit` settings are no longer present in `ScopeWriteConfig`.
+
+**Remaining work:**
+
+- Decide whether task-level `tasks.approved` should be used as a real run gate or removed/renamed. Today the run gate checks approved plan state, while individual tasks remain `approved = 0`.
 
 ## Task 4: Harden Validation Command Execution
 
-**Why:** `validate_task` runs user/config-provided commands with `shell=True`, no timeout, and unbounded output capture into SQLite. This is risky for automated flows and can hang or bloat `.scopewrite/state.db`.
+**Status:** Complete for the originally identified risks.
 
-**Scope:**
-- `src/scopewrite/validator.py`
-- `src/scopewrite/commands/validate.py`
-- `src/scopewrite/config.py`
-- Tests for command execution behavior
+Validation now:
 
-**Subtasks:**
-- Add validation config fields for timeout seconds and max stored output bytes.
-- Prefer `shlex.split` plus `shell=False` for validation commands.
-- If shell features are intentionally needed, add an explicit `validation.shell: true` config option and make the default `false`.
-- Kill timed-out validation processes and record a failed validation with timeout details.
-- Truncate stored output with a clear marker while still streaming full output to the terminal if practical.
+- Defaults to `shell=False` with `shlex.split`.
+- Supports explicit `validation.shell=true`.
+- Enforces `validation.timeout_seconds`.
+- Redacts stored output.
+- Bounds stored output with `validation.max_output_bytes`.
+- Records timeout failures.
 
-**Acceptance criteria:**
-- Default validation execution does not use a shell.
-- Long-running commands time out and are recorded as failed.
-- Stored validation output is bounded.
-- Tests cover success, failure, timeout, shell-disabled parsing, and output truncation.
+**Future improvement:**
+
+- Add stack/preset-aware validation shortcuts, such as frontend tests, backend tests, migration checks, and health checks for the generated React/Express/Postgres template.
 
 ## Task 5: Make Git Operations Safer And More Explicit
 
-**Why:** `sw commit task` stages the entire working tree with `git add -A`. That can commit unrelated user work, generated state, or accidental files. Several git read helpers also ignore non-zero git return codes.
+**Status:** Partially complete.
 
-**Scope:**
-- `src/scopewrite/git_utils.py`
-- `src/scopewrite/auditor.py`
-- `src/scopewrite/commands/commit.py`
-- Tests for git failure and staging behavior
+Implemented behavior:
 
-**Subtasks:**
-- Add a pre-commit summary that distinguishes staged, unstaged, and untracked files.
-- Replace unconditional `git add -A` with an explicit staging strategy, such as `--all` only after confirmation or `--paths` support for selected files.
-- Ensure `.scopewrite/state.db`, transcripts, and other local state are not committed unless intentionally included.
-- Check return codes in git diff/status helpers and surface clear errors outside a git repo.
-- Require the task ID to exist before committing, even when a custom message is supplied.
+- Git status/diff helpers report non-zero git failures.
+- `sw commit task` verifies the task exists even when a custom message is supplied.
+- The commit command displays staged, unstaged, and untracked files before approval.
+- The command warns when known local ScopeWrite state files would be committed.
 
-**Acceptance criteria:**
-- `sw commit task` cannot silently commit unrelated files without a visible explicit confirmation.
-- Git helper failures are reported instead of treated as empty output.
-- Tests cover git command failures and non-existent task IDs.
+**Remaining work:**
+
+- Replace unconditional `git add -A` with explicit path selection or a staged-only mode.
+- Enforce the generated local-state ignore policy during commit, rather than warning only.
+- Consider excluding `.scopewrite/state.db`, transcripts, and prompts by default even if they are not ignored.
+
+**Acceptance criteria for remaining work:**
+
+- `sw commit task` cannot commit unrelated files without an explicit, visible decision.
+- Users can commit only selected paths or only already-staged files.
+- Local execution state is not committed by accident.
 
 ## Task 6: Add Strict YAML And Plan Shape Validation
 
-**Why:** YAML-loaded state is converted directly into dataclasses or indexed dictionaries. Malformed `intake.yml`, `project-profile.yml`, or model-generated plan YAML can raise unclear exceptions or persist bad state.
+**Status:** Mostly complete.
 
-**Scope:**
-- `src/scopewrite/blueprint.py`
-- `src/scopewrite/state.py`
-- `src/scopewrite/planner.py`
-- Tests for malformed YAML and invalid generated plans
+Implemented behavior:
 
-**Subtasks:**
-- Introduce Pydantic models or explicit validators for intake, profile, and plan YAML.
-- Validate required plan fields before constructing `PlanPhase` and `PlanTask`.
-- Validate task ID format and uniqueness.
-- Validate phase ID format and uniqueness.
-- Return actionable `ValueError` messages for bad YAML or missing keys.
+- `intake.yml`, `project-profile.yml`, and `plan.yml` top-level shapes are checked.
+- Plan parsing handles fenced output, preamble before `phases:`, bare phase lists, and `<think>...</think>` blocks.
+- Phase/task IDs are validated for format and uniqueness.
+- Required titles are checked before DB writes.
 
-**Acceptance criteria:**
-- Malformed YAML does not produce raw `KeyError` or `TypeError` traces in library functions.
-- Duplicate task IDs and missing titles are rejected before DB writes.
-- Tests cover missing keys, wrong types, duplicate IDs, and fenced/preamble model output.
+**Remaining work:**
+
+- Consider replacing the current explicit validators with Pydantic models if the YAML shape grows.
+- Add deeper profile field type validation beyond the required `name` and `stack` fields.
 
 ## Task 7: Make Database Writes Transactional And Add Integrity Constraints
 
-**Why:** State changes are split across multiple writes without shared transaction handling. The schema also stores `tasks.phase_id` as text rather than a foreign key to `phases.id`, and many status fields accept arbitrary strings.
+**Status:** Partially complete.
 
-**Scope:**
-- `src/scopewrite/db/schema.py`
-- `src/scopewrite/planner.py`
-- `src/scopewrite/runner.py`
-- `src/scopewrite/validator.py`
-- `src/scopewrite/git_utils.py`
-- Tests around partial failures
+Implemented behavior:
 
-**Subtasks:**
-- Add a small DB helper for context-managed connections and transactions.
-- Wrap multi-step plan saves, run status transitions, validation records, and commit records in transactions where appropriate.
-- Add status check constraints for phases, tasks, runs, validations, and projects.
-- Decide whether to migrate `tasks.phase_id` to a real phase row ID or consistently document it as the stable phase slug.
-- Add a schema version table or migration path before changing existing schemas.
+- `db_transaction()` centralizes transaction handling.
+- Fresh DBs include `schema_version`.
+- Existing v1 DBs migrate to v2.
+- Status `CHECK` constraints exist for projects, phases, tasks, runs, and validations.
+- Plan saves and run status transitions use transactions.
 
-**Acceptance criteria:**
-- Partial failures do not leave half-written plan/run state.
-- Invalid statuses cannot be inserted through normal DB helpers.
-- Existing tests pass with a fresh DB, and new tests cover rollback behavior.
+**Remaining work:**
+
+- Wrap validation result and commit record writes in transactions for consistency.
+- Decide whether `tasks.phase_id` should remain a stable phase slug or become a foreign key.
+- Add foreign keys for `runs.task_id`, `validations.task_id`, and `commits.task_id` if task identity should be enforced at the DB layer.
 
 ## Task 8: Harden Agent Runner Configuration And Process Handling
 
-**Why:** The runner hardcodes `claude` in `ClaudeCodeAdapter`, while config exposes `claude_code_cmd`, `run_adapter`, and `run_claude_model`. Permission mode accepts any string. Long-running subprocesses have no timeout or cancellation handling.
+**Status:** Mostly complete for Claude Code.
 
-**Scope:**
-- `src/scopewrite/runner.py`
-- `src/scopewrite/commands/run.py`
-- `src/scopewrite/config.py`
-- Runner tests
+Implemented behavior:
 
-**Subtasks:**
-- Thread `claude_code_cmd` from config into the runner adapter instead of hardcoding `claude`.
-- Validate `permission_mode` against supported values: `acceptEdits`, `auto`, `bypassPermissions`.
-- Either use `run_claude_model` in the command if Claude Code supports it, or remove/rename the setting so it is not misleading.
-- Add optional run timeout configuration with graceful process termination.
-- Validate that the task exists in the DB before marking it `in_progress`.
+- `ClaudeCodeAdapter` uses configured `claude_code_cmd`.
+- `run_claude_model` is passed as `--model`.
+- Permission mode is validated against `acceptEdits`, `auto`, and `bypassPermissions`.
+- `--permission-mode` is exposed on `sw run task` and `sw run next`.
+- The runner validates task existence before launching.
+- Optional run timeout terminates the child process and marks the run failed.
+- Claude Code task runs use `--output-format stream-json`.
 
-**Acceptance criteria:**
-- Runner behavior respects configured command paths.
-- Invalid permission modes fail before launching Claude.
-- Missing task IDs do not create run rows or mutate task state.
-- Tests cover configured command, bad permission mode, task missing from DB, and timeout.
+**Remaining work:**
+
+- Add a manual approval bridge for shell-command prompts in `acceptEdits` mode.
+- Add Codex or other task adapters.
+- Decide whether the run command should reject unknown configured adapters earlier in CLI validation.
 
 ## Task 9: Add Secret Redaction And Output Size Limits For Stored Artifacts
 
-**Why:** Transcripts and validation output are saved verbatim. Agent output, tool summaries, diffs, and test logs can include API keys, tokens, `.env` contents, or large outputs that bloat state.
+**Status:** Complete for transcripts and validation output.
 
-**Scope:**
-- `src/scopewrite/runner.py`
-- `src/scopewrite/validator.py`
-- `src/scopewrite/auditor.py`
-- Optional config additions
-- Tests for redaction
+Implemented behavior:
 
-**Subtasks:**
-- Add a shared redaction helper for common secret patterns: API keys, bearer tokens, database URLs, private keys, and values from known secret-like environment variable names.
-- Apply redaction before writing transcripts and validation output.
-- Add max-size limits for transcript files and validation DB output.
-- Make audit display clear when content was redacted or truncated.
+- Shared redaction helper covers common API keys, bearer tokens, GitHub tokens, database URLs with credentials, private keys, and secret-like environment variable assignments.
+- Runner redacts transcript lines before storing them.
+- Validation redacts output before storing it.
+- Transcript and validation stored-output sizes are bounded.
+- Timeout/truncation markers are written for bounded artifacts.
 
-**Acceptance criteria:**
-- Stored transcripts and validation rows redact common secret values.
-- Very large outputs do not grow without bounds.
-- Tests verify redaction markers and truncation markers.
+**Remaining work:**
+
+- Audit display does not currently add extra visual emphasis for already-redacted content; it displays the stored transcript as-is.
+- Add redaction to any future approval-bridge audit lines before writing transcripts.
 
 ## Task 10: Make Scaffold Creation Atomic
 
-**Why:** `create_project` creates the target directory and then renders templates, initializes git, and writes state. If a later step fails, it can leave a partially created project directory that future runs reject as non-empty.
+**Status:** Complete.
 
-**Scope:**
-- `src/scopewrite/scaffold.py`
-- `src/scopewrite/templates.py`
-- Scaffold tests
-
-**Subtasks:**
-- Build into a temporary sibling directory first.
-- Render templates, initialize git, and initialize state in the temporary directory.
-- Atomically rename the temporary directory to the final slug after all steps succeed.
-- Clean up the temporary directory on failure.
-- Preserve current behavior when the final target already exists and is non-empty.
-
-**Acceptance criteria:**
-- A simulated template or git failure does not leave the final target directory behind.
-- Successful scaffold output is unchanged.
-- Tests cover failure cleanup and existing directory behavior.
+`create_project` now renders into a temporary sibling directory, initializes git and ScopeWrite state there, and renames it to the final slug only after all steps succeed. Failures remove the temporary directory.
 
 ## Task 11: Make Template Rendering Binary-Safe And Placeholder-Safe
 
-**Why:** `render_template` reads every template as UTF-8 text and silently leaves unknown placeholders unresolved. That will fail for future binary assets and can produce broken generated projects without warning.
+**Status:** Complete.
 
-**Scope:**
-- `src/scopewrite/templates.py`
-- `src/scopewrite/templates/**`
-- Template tests
+Template rendering now:
 
-**Subtasks:**
-- Detect text vs binary files, or define a template manifest of files that should receive placeholder substitution.
-- Copy binary files without decoding.
-- Fail if unresolved `{{PLACEHOLDER}}` values remain in rendered text files, unless explicitly allowed.
-- Remove the unused `shutil` import if no longer needed.
-
-**Acceptance criteria:**
-- Binary template files can be copied successfully.
-- Unknown placeholders fail fast with a helpful error.
-- Existing template substitution tests still pass.
+- Reads template files as bytes.
+- Copies binary files without UTF-8 decoding.
+- Performs placeholder substitution for text files.
+- Fails if unresolved `{{PLACEHOLDER}}` values remain.
 
 ## Task 12: Consolidate Project Discovery And CLI Error Handling
 
-**Why:** `_require_project` is duplicated across command modules. Some command modules catch broad exceptions and silently ignore DB errors, which can make state corruption look like an empty state.
+**Status:** Mostly complete.
 
-**Scope:**
-- `src/scopewrite/commands/*`
-- New helper module if useful
-- CLI tests
+Project-root lookup is centralized in `scopewrite.commands._helpers.require_project_root`, and command modules use it. Several previous silent DB-read failures now emit warnings.
 
-**Subtasks:**
-- Add a shared `require_project_root()` helper for command modules.
-- Add shared helpers for common Typer exits with consistent messages.
-- Replace silent `except Exception: pass` blocks in list/status flows with targeted exceptions and warning output.
-- Keep command behavior unchanged except for clearer error messages.
+**Remaining work:**
 
-**Acceptance criteria:**
-- Command modules no longer duplicate project-root lookup logic.
-- DB read errors are visible to the user.
-- CLI tests cover not-in-project behavior for representative commands.
+- Continue replacing broad exception handling with targeted exceptions where list/status commands can distinguish corrupt state from empty state.
+- Add shared helpers for common Typer exits if repeated patterns grow again.
 
 ## Task 13: Expand CLI-Level Integration Tests
 
-**Why:** Most tests call library helpers directly and mock subprocesses. That leaves Typer command wiring, config callback behavior, prompts, and user-facing exits under-tested.
+**Status:** Mostly complete.
 
-**Scope:**
-- `tests/`
-- `src/scopewrite/cli.py`
-- Optional test fixtures for isolated home/config directories
+The test suite now includes CLI integration coverage for core command wiring, list flows, approvals, invalid generator flag combinations, and not-in-project behavior.
 
-**Subtasks:**
-- Add `typer.testing.CliRunner` tests for core commands: `init`, `status`, `templates list/show`, `blueprint list`, `plan list`, `prompts list`, `validate list`, `run list`, and `commit list`.
-- Isolate global config writes so tests do not read or mutate a developer's real `~/.scopewrite/config.yml`.
-- Add tests for invalid CLI flag combinations, especially multiple generator flags.
-- Add tests that run from nested directories to verify project root discovery.
+**Remaining work:**
 
-**Acceptance criteria:**
-- CLI wiring has coverage for success and common failure paths.
-- Tests do not depend on or mutate the real home directory.
-- Existing unit tests continue to pass.
+- Keep expanding CLI tests as new adapters, approval bridge behavior, and preset-aware validation are added.
+- Add manual smoke-test notes for real external CLIs separately from CI-safe tests.
 
 ## Task 14: Document And Enforce Generated Project Ignore Rules
 
-**Why:** ScopeWrite creates `.scopewrite/state.db`, transcripts, prompts, and generated planning artifacts. The scaffold has a `.gitignore`, but the commit flow currently stages everything. The repo should clearly separate source artifacts from local execution state.
+**Status:** Partially complete.
+
+Implemented behavior:
+
+- The generated React/Express/Postgres `.gitignore` excludes dependency folders, build outputs, `.env`, logs, `.scopewrite/state.db`, `.scopewrite/transcripts/`, and `.scopewrite/prompts/`.
+- The file documents that `.scopewrite/blueprints/`, `.scopewrite/plan.yml`, and `.scopewrite/intake.yml` are source-controlled planning artifacts.
+- The commit command warns when known local ScopeWrite state files would be committed.
+
+**Remaining work:**
+
+- Enforce the policy in commit staging instead of warning only.
+- Add snapshot coverage if future templates are added.
+
+## New Task 15: Add Manual Approval Bridge For Agent Prompts
+
+**Status:** Open.
+
+See `docs/manual-approval-bridge-blueprint.md` for the detailed design.
+
+**Why:** Claude Code in `acceptEdits` mode can still prompt for shell-command approval. ScopeWrite currently reads stdout and does not attach an approval-aware stdin bridge. A prompt can hang unless `agent.run_timeout_seconds` is configured or a more permissive Claude permission mode is used.
 
 **Scope:**
-- `src/scopewrite/templates/react_express_postgres/files/.gitignore`
-- `src/scopewrite/scaffold.py`
-- `src/scopewrite/git_utils.py`
-- Tests or snapshot checks for scaffolded `.gitignore`
 
-**Subtasks:**
-- Audit generated `.gitignore` contents and ensure local state, transcripts, logs, `.env`, dependency folders, and build outputs are ignored.
-- Decide whether generated blueprints/prompts are source-controlled planning artifacts or local state, then reflect that consistently in `.gitignore` and docs.
-- Update commit logic to honor this policy.
+- New process interaction layer, likely `src/scopewrite/agent_process.py`.
+- Claude Code approval prompt detection.
+- Future Codex task adapter support.
+- Runner transcript/audit integration.
+- Unit tests with fake subprocesses.
 
 **Acceptance criteria:**
-- Generated projects do not accidentally commit secrets, dependency folders, build outputs, or local DB state.
-- The chosen policy for blueprints/prompts is documented and enforced.
 
+- Recognized approval prompts are surfaced clearly to the user.
+- User approval/denial is sent back to the agent process.
+- Non-interactive or timed-out prompts deny/fail clearly.
+- Approval decisions are redacted as needed and visible in transcripts.
+- Existing run timeout, transcript, and stream-json behavior remains intact.
+
+## New Task 16: Add Missing Scaffold Template Or Remove Preset
+
+**Status:** Open.
+
+`django-postgres` is declared as a preset but has no template files, so it is visible as a preset but not scaffoldable.
+
+**Acceptance criteria:**
+
+- Either add `src/scopewrite/templates/django_postgres/files/` with tested scaffold output, or remove/hide the preset until it is implemented.

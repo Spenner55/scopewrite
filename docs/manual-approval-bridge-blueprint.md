@@ -1,5 +1,7 @@
 # Manual Approval Bridge Implementation Blueprint
 
+Last reviewed: 2026-06-09
+
 This blueprint describes the work needed for ScopeWrite to safely handle manual approval prompts from Claude Code or Codex when an agent needs permission to run elevated or otherwise sensitive commands.
 
 ## Problem
