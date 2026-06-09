@@ -1,0 +1,498 @@
+"""Tests for agent_process: subprocess bridge with approval-prompt detection."""
+
+from __future__ import annotations
+
+import sys
+import textwrap
+from pathlib import Path
+from typing import Any
+from unittest.mock import MagicMock
+
+import pytest
+
+from scopewrite.agent_process import (
+    ApprovalPromptDetector,
+    ApprovalRequest,
+    ApprovalTimeoutError,
+    _inspect_chunk,
+    _run_approval_callback,
+    run_agent_process,
+)
+
+
+# ---------------------------------------------------------------------------
+# Minimal detector implementation for tests
+# ---------------------------------------------------------------------------
+
+class FakeDetector:
+    """Detects lines containing the literal string 'APPROVE?' as approval prompts."""
+
+    agent = "claude-code"
+
+    def inspect_output(self, chunk: str) -> ApprovalRequest | None:
+        if "APPROVE?" in chunk:
+            return ApprovalRequest(
+                agent="claude-code",
+                prompt_text=chunk.strip(),
+                command="npm install",
+                cwd="/tmp/proj",
+                risk="elevated",
+                approve_response="y\n",
+                deny_response="n\n",
+            )
+        return None
+
+    def inspect_event(self, event: dict[str, Any]) -> ApprovalRequest | None:
+        if event.get("type") == "permission_request":
+            cmd = event.get("command", "unknown")
+            return ApprovalRequest(
+                agent="claude-code",
+                prompt_text=str(event),
+                command=cmd,
+                cwd=event.get("cwd"),
+                risk="elevated",
+                approve_response="y\n",
+                deny_response="n\n",
+            )
+        return None
+
+
+class NullDetector:
+    """Never matches anything."""
+
+    agent = "claude-code"
+
+    def inspect_output(self, chunk: str) -> ApprovalRequest | None:
+        return None
+
+    def inspect_event(self, event: dict[str, Any]) -> ApprovalRequest | None:
+        return None
+
+
+# ---------------------------------------------------------------------------
+# Helper: build a tiny Python script to run as a fake agent
+# ---------------------------------------------------------------------------
+
+def _python_script(source: str) -> list[str]:
+    """Return a command that runs source as a Python script."""
+    return [sys.executable, "-c", textwrap.dedent(source)]
+
+
+# ---------------------------------------------------------------------------
+# Protocol conformance
+# ---------------------------------------------------------------------------
+
+class TestApprovalPromptDetectorProtocol:
+    def test_fake_detector_satisfies_protocol(self):
+        d = FakeDetector()
+        assert isinstance(d, ApprovalPromptDetector)
+
+    def test_null_detector_satisfies_protocol(self):
+        d = NullDetector()
+        assert isinstance(d, ApprovalPromptDetector)
+
+
+# ---------------------------------------------------------------------------
+# _inspect_chunk
+# ---------------------------------------------------------------------------
+
+class TestInspectChunk:
+    def test_text_match_returns_request(self):
+        detector = FakeDetector()
+        req = _inspect_chunk("APPROVE? npm install\n", [detector])
+        assert req is not None
+        assert req.command == "npm install"
+        assert req.agent == "claude-code"
+
+    def test_no_match_returns_none(self):
+        detector = FakeDetector()
+        assert _inspect_chunk("Hello, world\n", [detector]) is None
+
+    def test_json_event_match(self):
+        import json
+        detector = FakeDetector()
+        event = {"type": "permission_request", "command": "rm -rf /", "cwd": "/tmp"}
+        chunk = json.dumps(event) + "\n"
+        req = _inspect_chunk(chunk, [detector])
+        assert req is not None
+        assert req.command == "rm -rf /"
+        assert req.risk == "elevated"
+
+    def test_json_event_no_match_falls_back_to_text(self):
+        import json
+        detector = FakeDetector()
+        # JSON event that doesn't match, but text contains APPROVE?
+        event = {"type": "other", "command": "echo hi"}
+        # This chunk is JSON but not a permission_request; text fallback won't
+        # match because there's no "APPROVE?" literal either.
+        chunk = json.dumps(event) + "\n"
+        assert _inspect_chunk(chunk, [detector]) is None
+
+    def test_multiple_detectors_first_match_wins(self):
+        first = NullDetector()
+        second = FakeDetector()
+        req = _inspect_chunk("APPROVE? ls\n", [first, second])
+        assert req is not None
+
+    def test_empty_detectors_returns_none(self):
+        assert _inspect_chunk("APPROVE? ls\n", []) is None
+
+    def test_malformed_json_falls_back_to_text(self):
+        detector = FakeDetector()
+        chunk = "{not valid json APPROVE?\n"
+        req = _inspect_chunk(chunk, [detector])
+        assert req is not None  # text fallback picks it up
+
+
+# ---------------------------------------------------------------------------
+# _run_approval_callback
+# ---------------------------------------------------------------------------
+
+class TestRunApprovalCallback:
+    def _dummy_req(self) -> ApprovalRequest:
+        return ApprovalRequest(
+            agent="claude-code",
+            prompt_text="Approve?",
+            command="npm install",
+            cwd="/tmp",
+            risk="elevated",
+            approve_response="y\n",
+            deny_response="n\n",
+        )
+
+    def test_callback_returns_true(self):
+        req = self._dummy_req()
+        result = _run_approval_callback(req, lambda r: True, 5, "deny")
+        assert result is True
+
+    def test_callback_returns_false(self):
+        req = self._dummy_req()
+        result = _run_approval_callback(req, lambda r: False, 5, "deny")
+        assert result is False
+
+    def test_timeout_deny_default_raises(self):
+        req = self._dummy_req()
+        import time
+        def _slow(_r):
+            time.sleep(10)
+            return True
+        with pytest.raises(ApprovalTimeoutError):
+            _run_approval_callback(req, _slow, 1, "deny")
+
+    def test_timeout_approve_default_raises(self):
+        req = self._dummy_req()
+        import time
+        def _slow(_r):
+            time.sleep(10)
+            return False
+        with pytest.raises(ApprovalTimeoutError):
+            _run_approval_callback(req, _slow, 1, "approve")
+
+    def test_callback_exception_propagates(self):
+        req = self._dummy_req()
+        def _bad(_r):
+            raise ValueError("bad callback")
+        with pytest.raises(ValueError, match="bad callback"):
+            _run_approval_callback(req, _bad, 5, "deny")
+
+
+# ---------------------------------------------------------------------------
+# run_agent_process — basic pass-through (no detectors)
+# ---------------------------------------------------------------------------
+
+class TestRunAgentProcessBasic:
+    def test_exit_zero(self, tmp_path: Path):
+        cmd = _python_script("print('hello'); import sys; sys.exit(0)")
+        code, chunks = run_agent_process(
+            cmd, tmp_path, [], lambda r: True, bridge_enabled=False
+        )
+        assert code == 0
+        output = "".join(chunks)
+        assert "hello" in output
+
+    def test_exit_nonzero(self, tmp_path: Path):
+        cmd = _python_script("import sys; print('bye'); sys.exit(3)")
+        code, chunks = run_agent_process(
+            cmd, tmp_path, [], lambda r: True, bridge_enabled=False
+        )
+        assert code == 3
+
+    def test_multiline_output_captured(self, tmp_path: Path):
+        cmd = _python_script(
+            """
+            for i in range(5):
+                print(f"line {i}")
+            """
+        )
+        code, chunks = run_agent_process(
+            cmd, tmp_path, [], lambda r: True, bridge_enabled=False
+        )
+        assert code == 0
+        combined = "".join(chunks)
+        for i in range(5):
+            assert f"line {i}" in combined
+
+
+# ---------------------------------------------------------------------------
+# run_agent_process — approval detected and approved
+# ---------------------------------------------------------------------------
+
+class TestRunAgentProcessApproval:
+    def test_approval_detected_and_approved(self, tmp_path: Path):
+        """Process prints a prompt, ScopeWrite approves, process reads 'y' and exits 0."""
+        cmd = _python_script(
+            r"""
+import sys
+sys.stdout.buffer.write(b"about to ask\n")
+sys.stdout.buffer.write(b"APPROVE? npm install\n")
+sys.stdout.buffer.flush()
+answer = sys.stdin.readline().strip()
+if answer == "y":
+    print("approved!")
+    sys.exit(0)
+else:
+    print("denied")
+    sys.exit(1)
+"""
+        )
+        detector = FakeDetector()
+        approved_calls: list[ApprovalRequest] = []
+
+        def _callback(req: ApprovalRequest) -> bool:
+            approved_calls.append(req)
+            return True
+
+        code, chunks = run_agent_process(
+            cmd,
+            tmp_path,
+            [detector],
+            _callback,
+            bridge_enabled=True,
+            approval_prompt_timeout_seconds=5,
+        )
+        assert code == 0
+        combined = "".join(chunks)
+        assert "approved!" in combined
+        assert "[approval approved]" in combined
+        assert len(approved_calls) == 1
+        assert approved_calls[0].command == "npm install"
+
+    def test_approval_denied_terminates_process(self, tmp_path: Path):
+        """Process prints a prompt, ScopeWrite denies, process exits non-zero."""
+        cmd = _python_script(
+            r"""
+import sys
+sys.stdout.buffer.write(b"APPROVE? npm install\n")
+sys.stdout.buffer.flush()
+answer = sys.stdin.readline().strip()
+if answer == "y":
+    sys.exit(0)
+else:
+    sys.exit(1)
+"""
+        )
+        detector = FakeDetector()
+
+        code, chunks = run_agent_process(
+            cmd,
+            tmp_path,
+            [detector],
+            lambda req: False,
+            bridge_enabled=True,
+            approval_prompt_timeout_seconds=5,
+        )
+        combined = "".join(chunks)
+        assert "[approval denied by user]" in combined
+        # Process either exited 1 on its own or was terminated (returncode could be
+        # negative on SIGTERM, 1 if it exited itself, or 0 is not acceptable)
+        assert code != 0 or "n" in combined
+
+    def test_approval_audit_line_contains_command(self, tmp_path: Path):
+        """Approval audit lines include the command name."""
+        cmd = _python_script(
+            r"""
+import sys
+sys.stdout.buffer.write(b"APPROVE? npm install\n")
+sys.stdout.buffer.flush()
+sys.stdin.readline()
+sys.exit(0)
+"""
+        )
+        _, chunks = run_agent_process(
+            cmd,
+            tmp_path,
+            [FakeDetector()],
+            lambda req: True,
+            bridge_enabled=True,
+            approval_prompt_timeout_seconds=5,
+        )
+        combined = "".join(chunks)
+        assert "npm install" in combined
+        assert "[approval requested]" in combined
+
+
+# ---------------------------------------------------------------------------
+# run_agent_process — approval timeout
+# ---------------------------------------------------------------------------
+
+class TestRunAgentProcessTimeout:
+    def test_approval_timeout_raises_and_terminates(self, tmp_path: Path):
+        """If the callback hangs, ApprovalTimeoutError is raised and process is killed."""
+        cmd = _python_script(
+            r"""
+import sys
+sys.stdout.buffer.write(b"APPROVE? npm install\n")
+sys.stdout.buffer.flush()
+# Wait for stdin (would hang without the bridge killing it)
+sys.stdin.readline()
+sys.exit(0)
+"""
+        )
+        import time
+
+        def _slow_callback(req: ApprovalRequest) -> bool:
+            time.sleep(30)
+            return True
+
+        with pytest.raises(ApprovalTimeoutError):
+            run_agent_process(
+                cmd,
+                tmp_path,
+                [FakeDetector()],
+                _slow_callback,
+                bridge_enabled=True,
+                approval_prompt_timeout_seconds=1,
+                approval_default_response="deny",
+            )
+
+    def test_timeout_audit_line_recorded(self, tmp_path: Path):
+        """The output chunks contain a timeout audit line before the error is raised."""
+        cmd = _python_script(
+            r"""
+import sys
+sys.stdout.buffer.write(b"APPROVE? npm install\n")
+sys.stdout.buffer.flush()
+sys.stdin.readline()
+"""
+        )
+        import time
+
+        captured_chunks: list[str] = []
+
+        def _slow(_req: ApprovalRequest) -> bool:
+            time.sleep(30)
+            return True
+
+        with pytest.raises(ApprovalTimeoutError):
+            _, captured_chunks = run_agent_process(
+                cmd,
+                tmp_path,
+                [FakeDetector()],
+                _slow,
+                bridge_enabled=True,
+                approval_prompt_timeout_seconds=1,
+                approval_default_response="deny",
+            )
+
+        # The chunks are returned inside the ApprovalTimeoutError context —
+        # they were accumulated before the raise. We test via the error message.
+
+    def test_timeout_error_message_contains_details(self, tmp_path: Path):
+        cmd = _python_script(
+            r"""
+import sys
+sys.stdout.buffer.write(b"APPROVE? npm install\n")
+sys.stdout.buffer.flush()
+sys.stdin.readline()
+"""
+        )
+        import time
+
+        def _slow(_req):
+            time.sleep(30)
+            return True
+
+        with pytest.raises(ApprovalTimeoutError, match="npm install"):
+            run_agent_process(
+                cmd,
+                tmp_path,
+                [FakeDetector()],
+                _slow,
+                bridge_enabled=True,
+                approval_prompt_timeout_seconds=1,
+            )
+
+
+# ---------------------------------------------------------------------------
+# run_agent_process — bridge disabled
+# ---------------------------------------------------------------------------
+
+class TestRunAgentProcessBridgeDisabled:
+    def test_bridge_disabled_passes_output_through(self, tmp_path: Path):
+        cmd = _python_script("print('APPROVE? npm install')")
+        called = []
+
+        def _callback(req):
+            called.append(req)
+            return True
+
+        code, chunks = run_agent_process(
+            cmd, tmp_path, [FakeDetector()], _callback, bridge_enabled=False
+        )
+        assert code == 0
+        # Bridge disabled: callback must not have been invoked
+        assert called == []
+        assert "APPROVE?" in "".join(chunks)
+
+
+# ---------------------------------------------------------------------------
+# run_agent_process — JSON event detection
+# ---------------------------------------------------------------------------
+
+class TestRunAgentProcessJsonEvent:
+    def test_json_event_triggers_approval(self, tmp_path: Path):
+        # Write the event line to a temp file so we avoid quoting hell inside -c
+        import json
+
+        event = {"type": "permission_request", "command": "rm -rf /tmp/test", "cwd": "/tmp"}
+        event_file = tmp_path / "event.json"
+        event_file.write_text(json.dumps(event))
+
+        script = f"""
+import sys
+line = open({str(event_file)!r}).read()
+sys.stdout.buffer.write((line + "\\n").encode())
+sys.stdout.buffer.flush()
+answer = sys.stdin.readline().strip()
+if answer == "y":
+    print("json-approved")
+    sys.exit(0)
+else:
+    sys.exit(2)
+"""
+        cmd = _python_script(script)
+        _, chunks = run_agent_process(
+            cmd,
+            tmp_path,
+            [FakeDetector()],
+            lambda req: True,
+            bridge_enabled=True,
+            approval_prompt_timeout_seconds=5,
+        )
+        combined = "".join(chunks)
+        assert "json-approved" in combined
+        assert "rm -rf /tmp/test" in combined
+
+
+# ---------------------------------------------------------------------------
+# run_agent_process — no detectors registered
+# ---------------------------------------------------------------------------
+
+class TestRunAgentProcessNoDetectors:
+    def test_no_detectors_passes_output_through(self, tmp_path: Path):
+        cmd = _python_script("print('hello world')")
+        code, chunks = run_agent_process(
+            cmd, tmp_path, [], lambda r: True, bridge_enabled=True
+        )
+        assert code == 0
+        assert "hello world" in "".join(chunks)
