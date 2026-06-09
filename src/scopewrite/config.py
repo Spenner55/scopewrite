@@ -41,6 +41,9 @@ class AgentConfig(BaseModel):
     # Optional run timeout in seconds; None means no timeout
     run_timeout_seconds: Optional[int] = None
 
+    # Max transcript file size in bytes before truncation
+    transcript_max_bytes: int = 5_000_000
+
     # Tool configuration
     claude_code_cmd: str = "claude"
     codex_cmd: str = "codex"

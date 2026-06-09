@@ -11,6 +11,7 @@ from typing import Any, Optional, Protocol, runtime_checkable
 
 from scopewrite.db.schema import connect, db_transaction
 from scopewrite.prompt_gen import list_generated_prompts, load_task_prompt
+from scopewrite.redaction import redact, truncate_transcript
 from scopewrite.state import STATE_DIR
 
 
@@ -177,6 +178,7 @@ def run_task(
     claude_code_cmd: str = "claude",
     model: Optional[str] = None,
     timeout_seconds: Optional[int] = None,
+    transcript_max_bytes: int = 5_000_000,
 ) -> int:
     """Execute a task using the specified agent adapter. Returns exit code."""
     if permission_mode not in VALID_PERMISSION_MODES:
@@ -238,7 +240,7 @@ def run_task(
             except json.JSONDecodeError:
                 sys.stdout.write(raw + "\n")
                 sys.stdout.flush()
-                transcript_lines.append(raw + "\n")
+                transcript_lines.append(redact(raw + "\n"))
                 continue
 
             event_type = event.get("type", "")
@@ -249,14 +251,14 @@ def run_task(
                         text = item["text"]
                         sys.stdout.write(text)
                         sys.stdout.flush()
-                        transcript_lines.append(text)
+                        transcript_lines.append(redact(text))
                     elif item.get("type") == "tool_use":
                         name = item.get("name", "unknown")
                         summary = _summarize_tool_input(item.get("input", {}))
                         line = f"\033[36m[tool]\033[0m {name}({summary})\n"
                         sys.stdout.write(line)
                         sys.stdout.flush()
-                        transcript_lines.append(f"[tool] {name}({summary})\n")
+                        transcript_lines.append(redact(f"[tool] {name}({summary})\n"))
             # tool_result and result events are suppressed from display
 
         try:
@@ -269,7 +271,8 @@ def run_task(
                 proc.kill()
                 proc.wait()
             transcript_lines.append(f"\n[TIMEOUT after {timeout_seconds}s]\n")
-            transcript_path.write_text("".join(transcript_lines), encoding="utf-8")
+            content = truncate_transcript("".join(transcript_lines), transcript_max_bytes)
+            transcript_path.write_text(content, encoding="utf-8")
             _finish_task_run(project_root, run_id, task_id, 1)
             raise RuntimeError(f"Agent timed out after {timeout_seconds}s")
 
@@ -281,7 +284,8 @@ def run_task(
         _finish_task_run(project_root, run_id, task_id, 1)
         raise RuntimeError(f"Agent execution failed: {exc}") from exc
 
-    transcript_path.write_text("".join(transcript_lines), encoding="utf-8")
+    content = truncate_transcript("".join(transcript_lines), transcript_max_bytes)
+    transcript_path.write_text(content, encoding="utf-8")
     _finish_task_run(project_root, run_id, task_id, exit_code)
     return exit_code
 

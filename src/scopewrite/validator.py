@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from scopewrite.db.schema import connect
+from scopewrite.redaction import redact
 
 _TRUNCATION_MARKER = "\n[OUTPUT TRUNCATED: exceeded {limit} bytes]"
 
@@ -42,7 +43,7 @@ def validate_task(
     except subprocess.TimeoutExpired:
         proc.kill()
         stdout, _ = proc.communicate()
-        stored = _truncate(stdout or "", max_output_bytes)
+        stored = _truncate(redact(stdout or ""), max_output_bytes)
         _record_validation(
             project_root,
             task_id,
@@ -57,7 +58,7 @@ def validate_task(
     sys.stdout.write(stdout)
     sys.stdout.flush()
 
-    stored = _truncate(stdout, max_output_bytes)
+    stored = _truncate(redact(stdout), max_output_bytes)
     _record_validation(project_root, task_id, cmd, proc.returncode, stored)
     return proc.returncode
 

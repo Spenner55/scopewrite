@@ -73,6 +73,7 @@ def cmd_run_task(task_id: str, adapter: str, permission_mode: str = "acceptEdits
             claude_code_cmd=cfg.agent.claude_code_cmd,
             model=cfg.agent.run_claude_model or None,
             timeout_seconds=cfg.agent.run_timeout_seconds,
+            transcript_max_bytes=cfg.agent.transcript_max_bytes,
         )
     except RuntimeError as exc:
         c.error(str(exc))
