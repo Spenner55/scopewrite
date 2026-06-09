@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 
 import typer
@@ -49,11 +50,25 @@ def cmd_run_task(task_id: str, adapter: str, permission_mode: str = "acceptEdits
 
     permission_mode = _ensure_safe_permission_mode(permission_mode)
 
+    is_interactive = sys.stdin.isatty()
+    non_interactive = not is_interactive
+
     c.rule(f"Running Task: {task_id}")
     console.print(f"  [dim]Agent:[/dim] {adapter}")
     console.print(f"  [dim]Permission mode:[/dim] {permission_mode}")
     if cfg.agent.run_timeout_seconds is not None:
         console.print(f"  [dim]Timeout:[/dim] {cfg.agent.run_timeout_seconds}s")
+    if non_interactive:
+        console.print(
+            "  [yellow]Non-interactive mode:[/yellow] no TTY detected. "
+            "Approval prompts will be auto-denied."
+        )
+        console.print(
+            "  [dim]To allow interactive approvals: run from a terminal with a TTY.[/dim]"
+        )
+        console.print(
+            "  [dim]To suppress approval prompts: use --permission-mode bypassPermissions.[/dim]"
+        )
     console.print()
 
     try:
@@ -67,6 +82,7 @@ def cmd_run_task(task_id: str, adapter: str, permission_mode: str = "acceptEdits
             model=cfg.agent.run_claude_model or None,
             timeout_seconds=cfg.agent.run_timeout_seconds,
             transcript_max_bytes=cfg.agent.transcript_max_bytes,
+            non_interactive=non_interactive,
         )
     except RuntimeError as exc:
         c.error(str(exc))

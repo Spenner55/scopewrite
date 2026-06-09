@@ -14,6 +14,7 @@ from scopewrite.agent_process import (
     ApprovalTimeoutError,
     ClaudeApprovalDetector,
     CodexApprovalDetector,
+    NonInteractiveApprovalError,
     RunTimeoutError,
     run_agent_process,
 )
@@ -282,6 +283,7 @@ def run_task(
     approval_prompt_timeout_seconds: int = 300,
     approval_default_response: Literal["deny", "approve"] = "deny",
     approval_callback: Optional[Callable[[ApprovalRequest], bool]] = None,
+    non_interactive: bool = False,
 ) -> int:
     """Execute a task using the specified agent adapter. Returns exit code."""
     if permission_mode not in VALID_PERMISSION_MODES:
@@ -344,8 +346,15 @@ def run_task(
                 approval_prompt_timeout_seconds=approval_prompt_timeout_seconds,
                 approval_default_response=approval_default_response,
                 run_timeout_seconds=timeout_seconds,
+                non_interactive=non_interactive,
             )
             _process_chunks(chunks, transcript_lines)
+        except NonInteractiveApprovalError as exc:
+            transcript_lines.append(f"\n[NON-INTERACTIVE DENIAL: {exc}]\n")
+            content = truncate_transcript("".join(transcript_lines), transcript_max_bytes)
+            transcript_path.write_text(content, encoding="utf-8")
+            _finish_task_run(project_root, run_id, task_id, 1)
+            raise RuntimeError(str(exc)) from exc
         except RunTimeoutError as exc:
             transcript_lines.append(f"\n[TIMEOUT after {timeout_seconds}s]\n")
             content = truncate_transcript("".join(transcript_lines), transcript_max_bytes)

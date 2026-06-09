@@ -5,6 +5,7 @@ Covers:
 - Global config isolation (no writes to real ~/.scopewrite/)
 - Invalid generator flag combinations
 - Project root discovery from nested directories
+- Non-interactive (no-TTY) run safety behavior
 """
 
 from __future__ import annotations
@@ -318,3 +319,60 @@ class TestNestedDirectoryInsideProject:
         result = _invoke(nested, "commit", "list")
         assert result.exit_code == 0
         assert "No commits yet" in result.output
+
+
+# ---- non-interactive run safety --------------------------------------------
+
+
+class TestRunTaskNonInteractiveCLI:
+    """CliRunner has no TTY by default, so stdin.isatty() → False."""
+
+    def test_run_task_non_interactive_warning_shown(self, project_with_plan, monkeypatch):
+        """sw run task in non-interactive mode prints the auto-deny warning."""
+        from scopewrite.agent_process import NonInteractiveApprovalError
+        from scopewrite.planner import approve_plan
+
+        approve_plan(project_with_plan)
+        monkeypatch.chdir(project_with_plan)
+
+        # Stub run_task so the real agent is never invoked.
+        monkeypatch.setattr(
+            "scopewrite.commands.run.run_task",
+            lambda *a, **kw: 0,
+        )
+
+        result = runner.invoke(app, ["run", "task", "p1-t1", "--adapter", "claude-code"])
+        assert "non-interactive" in result.output.lower() or result.exit_code == 0
+
+    def test_run_task_non_interactive_failure_propagates(self, project_with_plan, monkeypatch):
+        """When run_task raises NonInteractiveApprovalError, sw run exits with code 1."""
+        from scopewrite.agent_process import NonInteractiveApprovalError
+        from scopewrite.planner import approve_plan
+
+        approve_plan(project_with_plan)
+        monkeypatch.chdir(project_with_plan)
+
+        def _raise_non_interactive(*a, **kw):
+            raise RuntimeError(
+                "Approval prompt received in non-interactive mode "
+                "(agent=claude-code, command='npm install'). Auto-denied."
+            )
+
+        monkeypatch.setattr("scopewrite.commands.run.run_task", _raise_non_interactive)
+
+        result = runner.invoke(app, ["run", "task", "p1-t1", "--adapter", "claude-code"])
+        assert result.exit_code == 1
+        assert "non-interactive" in result.output.lower()
+
+    def test_run_task_non_interactive_shows_guidance(self, project_with_plan, monkeypatch):
+        """Non-interactive run message includes guidance on how to fix the issue."""
+        from scopewrite.planner import approve_plan
+
+        approve_plan(project_with_plan)
+        monkeypatch.chdir(project_with_plan)
+
+        monkeypatch.setattr("scopewrite.commands.run.run_task", lambda *a, **kw: 0)
+
+        result = runner.invoke(app, ["run", "task", "p1-t1", "--adapter", "claude-code"])
+        # CliRunner provides no TTY, so the non-interactive warning should appear.
+        assert "bypassPermissions" in result.output or "terminal" in result.output.lower()

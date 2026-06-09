@@ -44,6 +44,10 @@ class RunTimeoutError(RuntimeError):
     """Raised when the agent process exceeds its total run-time limit."""
 
 
+class NonInteractiveApprovalError(RuntimeError):
+    """Raised when an approval prompt appears during a non-interactive (CI/piped) run."""
+
+
 # ---------------------------------------------------------------------------
 # ClaudeApprovalDetector
 # ---------------------------------------------------------------------------
@@ -330,6 +334,7 @@ def run_agent_process(
     approval_default_response: Literal["deny", "approve"] = "deny",
     output_callback: Callable[[str], None] | None = None,
     run_timeout_seconds: int | None = None,
+    non_interactive: bool = False,
 ) -> tuple[int, list[str]]:
     """
     Run an agent subprocess with an optional stdin bridge for approval prompts.
@@ -394,6 +399,7 @@ def run_agent_process(
                 pass
 
     timeout_error: ApprovalTimeoutError | None = None
+    non_interactive_error: NonInteractiveApprovalError | None = None
 
     try:
         while True:
@@ -430,6 +436,80 @@ def run_agent_process(
                     if approval_req is not None:
                         _add_chunk(buf)
                         buf = ""
+                        if non_interactive:
+                            non_interactive_error = NonInteractiveApprovalError(
+                                f"Approval prompt received in non-interactive mode "
+                                f"(agent={approval_req.agent}, command={approval_req.command!r}). "
+                                f"Auto-denied. To allow interactive approvals, run from an interactive terminal. "
+                                f"To suppress approval prompts, use a non-interactive permission mode "
+                                f"(e.g. bypassPermissions)."
+                            )
+                            _add_chunk(
+                                f"[approval auto-denied: non-interactive] "
+                                f"agent={approval_req.agent} risk={approval_req.risk} "
+                                f"command={approval_req.command!r} reason=non-interactive\n"
+                            )
+                            _flush_stdin(approval_req.deny_response)
+                            _close_stdin()
+                            _terminate_process(proc)
+                            early_exit = True
+                        else:
+                            approved, timeout_error = _handle_approval(
+                                approval_req,
+                                approval_callback,
+                                approval_prompt_timeout_seconds,
+                                approval_default_response,
+                            )
+                            response = (
+                                approval_req.approve_response
+                                if approved
+                                else approval_req.deny_response
+                            )
+                            audit = (
+                                f"[approval requested] agent={approval_req.agent} "
+                                f"risk={approval_req.risk} command={approval_req.command!r}\n"
+                            )
+                            _add_chunk(audit)
+                            if timeout_error is not None:
+                                _add_chunk(
+                                    f"[approval timed out] command={approval_req.command!r}\n"
+                                )
+                            elif approved:
+                                _add_chunk(f"[approval approved] command={approval_req.command!r}\n")
+                            else:
+                                _add_chunk(f"[approval denied by user] command={approval_req.command!r}\n")
+                            _flush_stdin(response)
+                            if not approved or timeout_error is not None:
+                                _close_stdin()
+                                _terminate_process(proc)
+                                early_exit = True
+                    break
+
+                line = buf[: newline_pos + 1]
+                buf = buf[newline_pos + 1 :]
+                _add_chunk(line)
+
+                approval_req = _inspect_chunk(line, detectors)
+                if approval_req is not None:
+                    if non_interactive:
+                        non_interactive_error = NonInteractiveApprovalError(
+                            f"Approval prompt received in non-interactive mode "
+                            f"(agent={approval_req.agent}, command={approval_req.command!r}). "
+                            f"Auto-denied. To allow interactive approvals, run from an interactive terminal. "
+                            f"To suppress approval prompts, use a non-interactive permission mode "
+                            f"(e.g. bypassPermissions)."
+                        )
+                        _add_chunk(
+                            f"[approval auto-denied: non-interactive] "
+                            f"agent={approval_req.agent} risk={approval_req.risk} "
+                            f"command={approval_req.command!r} reason=non-interactive\n"
+                        )
+                        _flush_stdin(approval_req.deny_response)
+                        _close_stdin()
+                        _terminate_process(proc)
+                        early_exit = True
+                        break
+                    else:
                         approved, timeout_error = _handle_approval(
                             approval_req,
                             approval_callback,
@@ -459,44 +539,7 @@ def run_agent_process(
                             _close_stdin()
                             _terminate_process(proc)
                             early_exit = True
-                    break
-
-                line = buf[: newline_pos + 1]
-                buf = buf[newline_pos + 1 :]
-                _add_chunk(line)
-
-                approval_req = _inspect_chunk(line, detectors)
-                if approval_req is not None:
-                    approved, timeout_error = _handle_approval(
-                        approval_req,
-                        approval_callback,
-                        approval_prompt_timeout_seconds,
-                        approval_default_response,
-                    )
-                    response = (
-                        approval_req.approve_response
-                        if approved
-                        else approval_req.deny_response
-                    )
-                    audit = (
-                        f"[approval requested] agent={approval_req.agent} "
-                        f"risk={approval_req.risk} command={approval_req.command!r}\n"
-                    )
-                    _add_chunk(audit)
-                    if timeout_error is not None:
-                        _add_chunk(
-                            f"[approval timed out] command={approval_req.command!r}\n"
-                        )
-                    elif approved:
-                        _add_chunk(f"[approval approved] command={approval_req.command!r}\n")
-                    else:
-                        _add_chunk(f"[approval denied by user] command={approval_req.command!r}\n")
-                    _flush_stdin(response)
-                    if not approved or timeout_error is not None:
-                        _close_stdin()
-                        _terminate_process(proc)
-                        early_exit = True
-                        break
+                            break
 
             if early_exit:
                 # Drain remaining queue output into chunks before returning
@@ -515,6 +558,9 @@ def run_agent_process(
 
     if not early_exit:
         proc.wait()
+
+    if non_interactive_error is not None:
+        raise non_interactive_error
 
     if timeout_error is not None:
         raise timeout_error

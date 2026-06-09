@@ -14,6 +14,7 @@ from scopewrite.agent_process import (
     ApprovalPromptDetector,
     ApprovalRequest,
     ApprovalTimeoutError,
+    NonInteractiveApprovalError,
     _inspect_chunk,
     _run_approval_callback,
     run_agent_process,
@@ -496,3 +497,140 @@ class TestRunAgentProcessNoDetectors:
         )
         assert code == 0
         assert "hello world" in "".join(chunks)
+
+
+# ---------------------------------------------------------------------------
+# run_agent_process — non-interactive mode
+# ---------------------------------------------------------------------------
+
+class TestRunAgentProcessNonInteractive:
+    def test_non_interactive_raises_error(self, tmp_path: Path):
+        """Non-interactive mode raises NonInteractiveApprovalError when prompt detected."""
+        cmd = _python_script(
+            r"""
+import sys
+sys.stdout.buffer.write(b"APPROVE? npm install\n")
+sys.stdout.buffer.flush()
+sys.stdin.readline()
+sys.exit(0)
+"""
+        )
+        with pytest.raises(NonInteractiveApprovalError):
+            run_agent_process(
+                cmd, tmp_path, [FakeDetector()], lambda r: True,
+                bridge_enabled=True, non_interactive=True,
+            )
+
+    def test_non_interactive_does_not_call_callback(self, tmp_path: Path):
+        """Non-interactive mode auto-denies without invoking the approval callback."""
+        cmd = _python_script(
+            r"""
+import sys
+sys.stdout.buffer.write(b"APPROVE? npm install\n")
+sys.stdout.buffer.flush()
+sys.stdin.readline()
+sys.exit(0)
+"""
+        )
+        called: list[ApprovalRequest] = []
+
+        def _callback(req: ApprovalRequest) -> bool:
+            called.append(req)
+            return True
+
+        with pytest.raises(NonInteractiveApprovalError):
+            run_agent_process(
+                cmd, tmp_path, [FakeDetector()], _callback,
+                bridge_enabled=True, non_interactive=True,
+            )
+        assert called == []
+
+    def test_non_interactive_error_message_contains_agent_and_command(self, tmp_path: Path):
+        """NonInteractiveApprovalError message includes agent name and command."""
+        cmd = _python_script(
+            r"""
+import sys
+sys.stdout.buffer.write(b"APPROVE? npm install\n")
+sys.stdout.buffer.flush()
+sys.stdin.readline()
+"""
+        )
+        with pytest.raises(NonInteractiveApprovalError, match="npm install"):
+            run_agent_process(
+                cmd, tmp_path, [FakeDetector()], lambda r: True,
+                bridge_enabled=True, non_interactive=True,
+            )
+
+    def test_non_interactive_audit_line_recorded(self, tmp_path: Path):
+        """Non-interactive mode writes an auto-denied audit line to output."""
+        cmd = _python_script(
+            r"""
+import sys
+sys.stdout.buffer.write(b"APPROVE? npm install\n")
+sys.stdout.buffer.flush()
+sys.stdin.readline()
+"""
+        )
+        captured: list[str] = []
+
+        with pytest.raises(NonInteractiveApprovalError):
+            run_agent_process(
+                cmd, tmp_path, [FakeDetector()], lambda r: True,
+                bridge_enabled=True, non_interactive=True,
+                output_callback=captured.append,
+            )
+        combined = "".join(captured)
+        assert "auto-denied" in combined
+        assert "non-interactive" in combined
+
+    def test_non_interactive_does_not_hang_on_blocking_callback(self, tmp_path: Path):
+        """Non-interactive mode does not invoke the callback so a blocking callback cannot hang."""
+        cmd = _python_script(
+            r"""
+import sys
+sys.stdout.buffer.write(b"APPROVE? npm install\n")
+sys.stdout.buffer.flush()
+sys.stdin.readline()
+"""
+        )
+
+        def _blocking(_req: ApprovalRequest) -> bool:
+            import time
+            time.sleep(30)
+            return True
+
+        with pytest.raises(NonInteractiveApprovalError):
+            run_agent_process(
+                cmd, tmp_path, [FakeDetector()], _blocking,
+                bridge_enabled=True, non_interactive=True,
+                approval_prompt_timeout_seconds=30,
+            )
+        # If we get here quickly, the blocking callback was never called.
+
+    def test_non_interactive_false_uses_normal_callback(self, tmp_path: Path):
+        """When non_interactive=False (default), the approval callback is invoked normally."""
+        cmd = _python_script(
+            r"""
+import sys
+sys.stdout.buffer.write(b"APPROVE? npm install\n")
+sys.stdout.buffer.flush()
+answer = sys.stdin.readline().strip()
+if answer == "y":
+    sys.exit(0)
+else:
+    sys.exit(1)
+"""
+        )
+        called: list[ApprovalRequest] = []
+
+        def _callback(req: ApprovalRequest) -> bool:
+            called.append(req)
+            return True
+
+        code, _ = run_agent_process(
+            cmd, tmp_path, [FakeDetector()], _callback,
+            bridge_enabled=True, non_interactive=False,
+            approval_prompt_timeout_seconds=5,
+        )
+        assert code == 0
+        assert len(called) == 1
