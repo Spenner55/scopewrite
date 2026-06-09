@@ -89,6 +89,9 @@ def cmd_run_task(
             transcript_max_bytes=cfg.agent.transcript_max_bytes,
             non_interactive=non_interactive,
             allow_dirty=allow_dirty,
+            branch_generator=cfg.agent.branch_generator,
+            ollama_host=cfg.agent.ollama_host,
+            ollama_model=cfg.agent.ollama_model,
         )
     except RuntimeError as exc:
         c.error(str(exc))

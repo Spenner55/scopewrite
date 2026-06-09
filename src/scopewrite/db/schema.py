@@ -7,7 +7,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Iterator
 
-_CURRENT_VERSION = 2
+_CURRENT_VERSION = 3
 
 # Fresh-DB schema: all tables with CHECK constraints + schema_version tracking.
 # tasks.phase_id stores the stable phase slug (phases.phase_id), not the phases row id.
@@ -32,7 +32,8 @@ CREATE TABLE IF NOT EXISTS phases (
     title      TEXT NOT NULL,
     status     TEXT NOT NULL DEFAULT 'planned'
                CHECK (status IN ('planned', 'approved', 'in_progress', 'done')),
-    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    branch_name TEXT
 );
 
 CREATE TABLE IF NOT EXISTS tasks (
@@ -212,6 +213,12 @@ def migrate_db(project_root: Path) -> None:
         if version < 2:
             _apply_v2_constraints(conn)
             conn.execute("UPDATE schema_version SET version = 2")
+            conn.commit()
+            version = 2
+
+        if version < 3:
+            conn.execute("ALTER TABLE phases ADD COLUMN branch_name TEXT")
+            conn.execute("UPDATE schema_version SET version = 3")
             conn.commit()
     finally:
         conn.close()

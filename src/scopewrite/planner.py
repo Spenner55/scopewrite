@@ -283,6 +283,16 @@ def _get_or_create_project_id_in_conn(conn: sqlite3.Connection, project_root: Pa
 def _save_to_db(project_root: Path, phases: list[PlanPhase]) -> None:
     with db_transaction(project_root) as conn:
         project_id = _get_or_create_project_id_in_conn(conn, project_root)
+        # Phases are deleted and reinserted on re-save; carry over any branch
+        # already created for a phase so branch metadata survives plan updates.
+        existing_branches = {
+            row["phase_id"]: row["branch_name"]
+            for row in conn.execute(
+                "SELECT phase_id, branch_name FROM phases WHERE project_id = ?",
+                (project_id,),
+            )
+            if row["branch_name"]
+        }
         conn.execute(
             "DELETE FROM tasks WHERE phase_id IN (SELECT phase_id FROM phases WHERE project_id = ?)",
             (project_id,),
@@ -290,8 +300,9 @@ def _save_to_db(project_root: Path, phases: list[PlanPhase]) -> None:
         conn.execute("DELETE FROM phases WHERE project_id = ?", (project_id,))
         for ph in phases:
             conn.execute(
-                "INSERT INTO phases (project_id, phase_id, title, status) VALUES (?, ?, ?, 'planned')",
-                (project_id, ph.id, ph.title),
+                "INSERT INTO phases (project_id, phase_id, title, status, branch_name)"
+                " VALUES (?, ?, ?, 'planned', ?)",
+                (project_id, ph.id, ph.title, existing_branches.get(ph.id)),
             )
             for task in ph.tasks:
                 conn.execute(
