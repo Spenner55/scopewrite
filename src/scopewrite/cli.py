@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import typer
 
-from scopewrite.commands.audit import cmd_audit_show
+from scopewrite.commands.audit import cmd_audit_run, cmd_audit_show
 from scopewrite.commands.blueprint import (
     cmd_blueprint_approve,
     cmd_blueprint_generate,
@@ -80,6 +80,12 @@ task_app = typer.Typer(
     no_args_is_help=True,
 )
 app.add_typer(task_app, name="task")
+
+audit_app = typer.Typer(
+    help="Generate and view audit artifacts with verdicts.",
+    no_args_is_help=True,
+)
+app.add_typer(audit_app, name="audit")
 
 commit_app = typer.Typer(
     help="Commit task changes to git with an approval gate.",
@@ -350,12 +356,20 @@ def validate_list() -> None:
     cmd_validate_list()
 
 
-@app.command("audit")
-def audit(
+@audit_app.command("run")
+def audit_run(
     task_id: str = typer.Argument(..., help="Task ID to audit (e.g. p1-t1)"),
+) -> None:
+    """Generate JSON + Markdown audit artifacts and print a verdict."""
+    cmd_audit_run(task_id)
+
+
+@audit_app.command("show")
+def audit_show(
+    task_id: str = typer.Argument(..., help="Task ID to display (e.g. p1-t1)"),
     full: bool = typer.Option(False, "--full", "-f", help="Show full diff and transcript"),
 ) -> None:
-    """Show git diff and agent transcript for a completed task."""
+    """Display the most recent audit artifact for a task."""
     cmd_audit_show(task_id, full)
 
 

@@ -81,7 +81,7 @@ class TestNotInProject:
         assert "Not inside a ScopeWrite project" in result.output
 
     def test_audit_exits(self, tmp_path):
-        result = _invoke_outside_project(tmp_path, "audit", "p1-t1")
+        result = _invoke_outside_project(tmp_path, "audit", "run", "p1-t1")
         assert result.exit_code == 1
         assert "Not inside a ScopeWrite project" in result.output
 
