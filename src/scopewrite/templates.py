@@ -32,12 +32,16 @@ def template_files_dir(preset_id: str) -> Path:
     return path
 
 
+def _is_binary(data: bytes) -> bool:
+    return b"\x00" in data
+
+
 def _substitute(text: str, context: dict[str, str]) -> str:
     """Replace {{KEY}} placeholders with context values."""
     def replace(m: re.Match) -> str:  # type: ignore[type-arg]
         key = m.group(1).strip()
         return context.get(key, str(m.group(0)))
-    return re.sub(r"\{\{([^}]+)\}\}", replace, text)
+    return re.sub(r"\{\{([A-Z][A-Z0-9_]*)\}\}", replace, text)
 
 
 def render_template(preset_id: str, context: dict[str, str], target: Path) -> None:
@@ -49,5 +53,15 @@ def render_template(preset_id: str, context: dict[str, str], target: Path) -> No
         relative = file_path.relative_to(src)
         dest = target / relative
         dest.parent.mkdir(parents=True, exist_ok=True)
-        raw = file_path.read_text(encoding="utf-8")
-        dest.write_text(_substitute(raw, context), encoding="utf-8")
+        raw_bytes = file_path.read_bytes()
+        if _is_binary(raw_bytes):
+            dest.write_bytes(raw_bytes)
+        else:
+            text = raw_bytes.decode("utf-8")
+            rendered = _substitute(text, context)
+            unresolved = re.findall(r"\{\{[A-Z][A-Z0-9_]*\}\}", rendered)
+            if unresolved:
+                raise ValueError(
+                    f"Unresolved placeholders in {relative}: {unresolved}"
+                )
+            dest.write_text(rendered, encoding="utf-8")
