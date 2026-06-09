@@ -16,6 +16,10 @@ def get_git_diff_stat(project_root: Path) -> str:
         capture_output=True,
         text=True,
     )
+    if result.returncode != 0:
+        raise RuntimeError(
+            f"git diff --stat failed (not inside a git repo?):\n{result.stderr.strip()}"
+        )
     return result.stdout.strip() or "(no uncommitted changes)"
 
 
@@ -26,6 +30,10 @@ def get_git_diff(project_root: Path) -> str:
         capture_output=True,
         text=True,
     )
+    if result.returncode != 0:
+        raise RuntimeError(
+            f"git diff failed (not inside a git repo?):\n{result.stderr.strip()}"
+        )
     return result.stdout or "(no uncommitted changes)"
 
 
@@ -36,6 +44,10 @@ def get_git_status(project_root: Path) -> str:
         capture_output=True,
         text=True,
     )
+    if result.returncode != 0:
+        raise RuntimeError(
+            f"git status failed (not inside a git repo?):\n{result.stderr.strip()}"
+        )
     return result.stdout.strip() or "(working tree clean)"
 
 

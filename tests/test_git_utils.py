@@ -9,12 +9,14 @@ import pytest
 
 from scopewrite.db.schema import init_db
 from scopewrite.git_utils import (
+    GitStatusSummary,
     _extract_sha,
     _record_commit,
     commit_task,
     default_commit_message,
     get_task_title,
     git_stage_all,
+    git_status_detailed,
     git_status_short,
     list_commits,
 )
@@ -58,6 +60,60 @@ class TestDefaultCommitMessage:
         assert msg == "feat(p1-t1): Set up project structure"
 
 
+class TestGitStatusDetailed:
+    def test_parses_staged_file(self, tmp_path):
+        _setup_project(tmp_path)
+        with patch("subprocess.run", return_value=_mock_run("M  src/foo.py\n")):
+            summary = git_status_detailed(tmp_path)
+        assert "src/foo.py" in summary.staged
+        assert not summary.unstaged
+        assert not summary.untracked
+
+    def test_parses_unstaged_file(self, tmp_path):
+        _setup_project(tmp_path)
+        with patch("subprocess.run", return_value=_mock_run(" M src/bar.py\n")):
+            summary = git_status_detailed(tmp_path)
+        assert not summary.staged
+        assert "src/bar.py" in summary.unstaged
+
+    def test_parses_untracked_file(self, tmp_path):
+        _setup_project(tmp_path)
+        with patch("subprocess.run", return_value=_mock_run("?? notes.txt\n")):
+            summary = git_status_detailed(tmp_path)
+        assert "notes.txt" in summary.untracked
+        assert not summary.staged
+
+    def test_has_changes_false_when_clean(self, tmp_path):
+        _setup_project(tmp_path)
+        with patch("subprocess.run", return_value=_mock_run("")):
+            summary = git_status_detailed(tmp_path)
+        assert not summary.has_changes
+
+    def test_raises_on_git_failure(self, tmp_path):
+        _setup_project(tmp_path)
+        with patch("subprocess.run", return_value=_mock_run("", returncode=128, stderr="fatal: not a git repo")):
+            with pytest.raises(RuntimeError, match="git status failed"):
+                git_status_detailed(tmp_path)
+
+    def test_detects_state_db_as_local_state(self, tmp_path):
+        _setup_project(tmp_path)
+        with patch("subprocess.run", return_value=_mock_run("?? .scopewrite/state.db\n")):
+            summary = git_status_detailed(tmp_path)
+        assert ".scopewrite/state.db" in summary.local_state_files()
+
+    def test_detects_transcript_as_local_state(self, tmp_path):
+        _setup_project(tmp_path)
+        with patch("subprocess.run", return_value=_mock_run("?? .scopewrite/transcripts/p1-t1/run.txt\n")):
+            summary = git_status_detailed(tmp_path)
+        assert ".scopewrite/transcripts/p1-t1/run.txt" in summary.local_state_files()
+
+    def test_normal_files_not_flagged_as_local_state(self, tmp_path):
+        _setup_project(tmp_path)
+        with patch("subprocess.run", return_value=_mock_run("M  src/foo.py\n")):
+            summary = git_status_detailed(tmp_path)
+        assert summary.local_state_files() == []
+
+
 class TestGitStatusShort:
     def test_returns_status_output(self, tmp_path):
         _setup_project(tmp_path)
@@ -70,6 +126,12 @@ class TestGitStatusShort:
         with patch("subprocess.run", return_value=_mock_run("")):
             result = git_status_short(tmp_path)
         assert result == ""
+
+    def test_raises_on_git_failure(self, tmp_path):
+        _setup_project(tmp_path)
+        with patch("subprocess.run", return_value=_mock_run("", returncode=128, stderr="fatal: not a git repo")):
+            with pytest.raises(RuntimeError, match="git status failed"):
+                git_status_short(tmp_path)
 
 
 class TestGitStageAll:

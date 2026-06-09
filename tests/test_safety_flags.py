@@ -7,6 +7,7 @@ import yaml
 
 from scopewrite.config import SafetyConfig, ScopeWriteConfig
 from scopewrite.db.schema import connect, init_db
+from scopewrite.git_utils import GitStatusSummary
 from scopewrite.planner import PlanPhase, PlanTask, is_plan_approved, save_plan
 from scopewrite.state import STATE_DIR
 
@@ -188,11 +189,13 @@ def test_commit_approval_disabled_skips_confirmation(tmp_path):
 
     cfg = ScopeWriteConfig(safety=SafetyConfig(require_commit_approval=False))
 
+    _staged_summary = GitStatusSummary(staged=["src/main.py"])
+
     with (
         patch("scopewrite.commands.commit.find_project_root", return_value=tmp_path),
         patch("scopewrite.commands.commit.load_config", return_value=cfg),
         patch("scopewrite.commands.commit.get_task_title", return_value="Init DB"),
-        patch("scopewrite.commands.commit.git_status_short", return_value="M  src/main.py"),
+        patch("scopewrite.commands.commit.git_status_detailed", return_value=_staged_summary),
         patch("scopewrite.commands.commit.commit_task", return_value="abc1234") as mock_commit,
         patch("typer.confirm") as mock_confirm,
     ):
@@ -210,12 +213,13 @@ def test_commit_approval_enabled_prompts_confirmation(tmp_path):
     save_plan(tmp_path, phases)
 
     cfg = ScopeWriteConfig(safety=SafetyConfig(require_commit_approval=True))
+    _staged_summary = GitStatusSummary(staged=["src/main.py"])
 
     with (
         patch("scopewrite.commands.commit.find_project_root", return_value=tmp_path),
         patch("scopewrite.commands.commit.load_config", return_value=cfg),
         patch("scopewrite.commands.commit.get_task_title", return_value="Init DB"),
-        patch("scopewrite.commands.commit.git_status_short", return_value="M  src/main.py"),
+        patch("scopewrite.commands.commit.git_status_detailed", return_value=_staged_summary),
         patch("scopewrite.commands.commit.commit_task", return_value="abc1234"),
         patch("typer.confirm", return_value=True) as mock_confirm,
     ):

@@ -6,10 +6,63 @@ import json
 import subprocess
 import urllib.error
 import urllib.request
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Optional
 
 from scopewrite.db.schema import connect
+
+# Paths that should not land in a commit without deliberate intent.
+_LOCAL_STATE_GLOBS = (".scopewrite/state.db", ".scopewrite/transcripts/")
+
+
+@dataclass
+class GitStatusSummary:
+    staged: list[str] = field(default_factory=list)
+    unstaged: list[str] = field(default_factory=list)
+    untracked: list[str] = field(default_factory=list)
+
+    @property
+    def has_changes(self) -> bool:
+        return bool(self.staged or self.unstaged or self.untracked)
+
+    def local_state_files(self) -> list[str]:
+        """Return any files that match known ScopeWrite local-state paths."""
+        all_files = self.staged + self.unstaged + self.untracked
+        return [
+            f for f in all_files
+            if any(f == pat or f.startswith(pat) for pat in _LOCAL_STATE_GLOBS)
+        ]
+
+
+def git_status_detailed(project_root: Path) -> GitStatusSummary:
+    """Return a categorised view of staged, unstaged, and untracked files."""
+    result = subprocess.run(
+        ["git", "status", "--short"],
+        cwd=str(project_root),
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode != 0:
+        raise RuntimeError(
+            f"git status failed (not inside a git repo?):\n{result.stderr.strip()}"
+        )
+    summary = GitStatusSummary()
+    for line in result.stdout.splitlines():
+        if len(line) < 3:
+            continue
+        x, y = line[0], line[1]
+        path = line[3:]
+        if " -> " in path:
+            path = path.split(" -> ")[-1]
+        if x == "?" and y == "?":
+            summary.untracked.append(path)
+        else:
+            if x != " ":
+                summary.staged.append(path)
+            if y not in (" ", "?"):
+                summary.unstaged.append(path)
+    return summary
 
 
 def git_status_short(project_root: Path) -> str:
@@ -19,6 +72,10 @@ def git_status_short(project_root: Path) -> str:
         capture_output=True,
         text=True,
     )
+    if result.returncode != 0:
+        raise RuntimeError(
+            f"git status failed (not inside a git repo?):\n{result.stderr.strip()}"
+        )
     return result.stdout.strip()
 
 

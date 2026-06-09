@@ -5,6 +5,8 @@ from __future__ import annotations
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from scopewrite.auditor import get_git_diff, get_git_diff_stat, get_git_status, get_last_transcript
 from scopewrite.db.schema import init_db
 from scopewrite.state import STATE_DIR
@@ -23,6 +25,14 @@ def _mock_run(stdout: str, returncode: int = 0):
     return mock
 
 
+def _mock_run_fail(stderr: str = "fatal: not a git repository") -> MagicMock:
+    mock = MagicMock()
+    mock.stdout = ""
+    mock.stderr = stderr
+    mock.returncode = 128
+    return mock
+
+
 class TestGetGitDiffStat:
     def test_returns_stat_output(self, tmp_path):
         _setup_project(tmp_path)
@@ -35,6 +45,12 @@ class TestGetGitDiffStat:
         with patch("subprocess.run", return_value=_mock_run("")):
             result = get_git_diff_stat(tmp_path)
         assert result == "(no uncommitted changes)"
+
+    def test_raises_on_git_failure(self, tmp_path):
+        _setup_project(tmp_path)
+        with patch("subprocess.run", return_value=_mock_run_fail()):
+            with pytest.raises(RuntimeError, match="git diff --stat failed"):
+                get_git_diff_stat(tmp_path)
 
 
 class TestGetGitDiff:
@@ -50,6 +66,12 @@ class TestGetGitDiff:
             result = get_git_diff(tmp_path)
         assert result == "(no uncommitted changes)"
 
+    def test_raises_on_git_failure(self, tmp_path):
+        _setup_project(tmp_path)
+        with patch("subprocess.run", return_value=_mock_run_fail()):
+            with pytest.raises(RuntimeError, match="git diff failed"):
+                get_git_diff(tmp_path)
+
 
 class TestGetGitStatus:
     def test_returns_status_output(self, tmp_path):
@@ -63,6 +85,12 @@ class TestGetGitStatus:
         with patch("subprocess.run", return_value=_mock_run("")):
             result = get_git_status(tmp_path)
         assert result == "(working tree clean)"
+
+    def test_raises_on_git_failure(self, tmp_path):
+        _setup_project(tmp_path)
+        with patch("subprocess.run", return_value=_mock_run_fail()):
+            with pytest.raises(RuntimeError, match="git status failed"):
+                get_git_status(tmp_path)
 
 
 class TestGetLastTranscript:
