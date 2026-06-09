@@ -28,6 +28,7 @@ from scopewrite.ledger import record as _ledger_record
 from scopewrite.prompt_gen import list_generated_prompts, load_task_prompt
 from scopewrite.redaction import redact, truncate_transcript
 from scopewrite.state import STATE_DIR
+from scopewrite.tasks import load_task
 
 
 @runtime_checkable
@@ -273,6 +274,20 @@ def _task_exists(project_root: Path, task_id: str) -> bool:
     return row is not None
 
 
+def _require_approved_task_file(project_root: Path, task_id: str) -> None:
+    task = load_task(project_root, task_id)
+    if task is None:
+        raise RuntimeError(
+            f"Task file for '{task_id}' not found. "
+            "Run 'sw task create' and 'sw task approve' first."
+        )
+    if not task.approved:
+        raise RuntimeError(
+            f"Task '{task_id}' is not approved. "
+            f"Run 'sw task approve {task_id}' before execution."
+        )
+
+
 def transcripts_dir(project_root: Path) -> Path:
     return project_root / STATE_DIR / "transcripts"
 
@@ -384,6 +399,7 @@ def run_task(
     approval_callback: Optional[Callable[[ApprovalRequest], bool]] = None,
     non_interactive: bool = False,
     allow_dirty: bool = False,
+    require_task_approval: bool = True,
     branch_generator: str = "deterministic",
     ollama_host: str = "http://localhost:11434",
     ollama_model: str = "llama3",
@@ -416,6 +432,9 @@ def run_task(
             f"Task '{task_id}' not found in the database. "
             "Ensure a plan has been saved and approved."
         )
+
+    if require_task_approval:
+        _require_approved_task_file(project_root, task_id)
 
     entries = list_generated_prompts(project_root)
     match = next(((pid, tid, path) for pid, tid, path in entries if tid == task_id), None)

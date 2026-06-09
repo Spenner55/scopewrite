@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import subprocess
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -29,6 +28,7 @@ from scopewrite.runner import (
 )
 from scopewrite.git_utils import BranchResult
 from scopewrite.state import STATE_DIR
+from scopewrite.tasks import TaskFile, save_task
 
 
 @pytest.fixture(autouse=True)
@@ -65,6 +65,26 @@ def _setup_project(tmp_path: Path) -> Path:
     save_task_prompt(tmp_path, "p1", "p1-t1", "# Task: Set up project structure\nDo the thing.")
     save_task_prompt(tmp_path, "p1", "p1-t2", "# Task: Add database schema\nDo the thing.")
     save_task_prompt(tmp_path, "p2", "p2-t1", "# Task: Build auth flow\nDo the thing.")
+
+    # Write approved first-class task files. The task approval gate is covered
+    # directly below; most runner tests model the normal approved path.
+    save_task(
+        tmp_path,
+        TaskFile(
+            id="p1-t1",
+            phase_id="p1",
+            title="Set up project structure",
+            approved=True,
+        ),
+    )
+    save_task(
+        tmp_path,
+        TaskFile(id="p1-t2", phase_id="p1", title="Add database schema", approved=True),
+    )
+    save_task(
+        tmp_path,
+        TaskFile(id="p2-t1", phase_id="p2", title="Build auth flow", approved=True),
+    )
 
     return tmp_path
 
@@ -388,6 +408,53 @@ class TestRunTask:
             run_task(tmp_path, "p99-t99", permission_mode="acceptEdits")
 
         assert list_runs(tmp_path) == []
+
+    def test_run_task_requires_approved_task_file(self, tmp_path):
+        _setup_project(tmp_path)
+        save_task(
+            tmp_path,
+            TaskFile(
+                id="p1-t1",
+                phase_id="p1",
+                title="Set up project structure",
+                approved=False,
+            ),
+        )
+
+        with pytest.raises(RuntimeError, match="not approved"):
+            run_task(tmp_path, "p1-t1")
+
+        assert list_runs(tmp_path) == []
+
+    def test_run_task_requires_task_file(self, tmp_path):
+        _setup_project(tmp_path)
+        (tmp_path / STATE_DIR / "tasks" / "p1-t1.yml").unlink()
+
+        with pytest.raises(RuntimeError, match="Task file"):
+            run_task(tmp_path, "p1-t1")
+
+        assert list_runs(tmp_path) == []
+
+    def test_run_task_can_skip_task_approval_gate(self, tmp_path):
+        _setup_project(tmp_path)
+        save_task(
+            tmp_path,
+            TaskFile(
+                id="p1-t1",
+                phase_id="p1",
+                title="Set up project structure",
+                approved=False,
+            ),
+        )
+
+        exit_code = run_task(
+            tmp_path,
+            "p1-t1",
+            adapter_name="fake",
+            require_task_approval=False,
+        )
+
+        assert exit_code == 0
 
     def test_run_task_uses_configured_cmd(self, tmp_path):
         _setup_project(tmp_path)

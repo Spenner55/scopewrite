@@ -17,7 +17,8 @@ import pytest
 from typer.testing import CliRunner
 
 from scopewrite.cli import app
-from scopewrite.db.schema import connect, init_db
+from scopewrite.config import SafetyConfig, ScopeWriteConfig
+from scopewrite.db.schema import connect
 from scopewrite.planner import PlanPhase, PlanTask, save_plan
 from scopewrite.state import STATE_DIR, ProjectProfile, init_project_state
 
@@ -329,7 +330,6 @@ class TestRunTaskNonInteractiveCLI:
 
     def test_run_task_non_interactive_warning_shown(self, project_with_plan, monkeypatch):
         """sw run task in non-interactive mode prints the auto-deny warning."""
-        from scopewrite.agent_process import NonInteractiveApprovalError
         from scopewrite.planner import approve_plan
 
         approve_plan(project_with_plan)
@@ -346,7 +346,6 @@ class TestRunTaskNonInteractiveCLI:
 
     def test_run_task_non_interactive_failure_propagates(self, project_with_plan, monkeypatch):
         """When run_task raises NonInteractiveApprovalError, sw run exits with code 1."""
-        from scopewrite.agent_process import NonInteractiveApprovalError
         from scopewrite.planner import approve_plan
 
         approve_plan(project_with_plan)
@@ -376,3 +375,25 @@ class TestRunTaskNonInteractiveCLI:
         result = runner.invoke(app, ["run", "task", "p1-t1", "--adapter", "claude-code"])
         # CliRunner provides no TTY, so the non-interactive warning should appear.
         assert "bypassPermissions" in result.output or "terminal" in result.output.lower()
+
+    def test_run_task_passes_task_approval_config(self, project_with_plan, monkeypatch):
+        """sw run task honors safety.require_task_approval when invoking the runner."""
+        from scopewrite.planner import approve_plan
+
+        approve_plan(project_with_plan)
+        monkeypatch.chdir(project_with_plan)
+        cfg = ScopeWriteConfig(safety=SafetyConfig(require_task_approval=False))
+        monkeypatch.setattr("scopewrite.commands.run.load_config", lambda root: cfg)
+
+        captured = {}
+
+        def _capture_run_task(*args, **kwargs):
+            captured.update(kwargs)
+            return 0
+
+        monkeypatch.setattr("scopewrite.commands.run.run_task", _capture_run_task)
+
+        result = runner.invoke(app, ["run", "task", "p1-t1", "--adapter", "claude-code"])
+
+        assert result.exit_code == 0
+        assert captured["require_task_approval"] is False
