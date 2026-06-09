@@ -12,6 +12,7 @@ from scopewrite.commands.blueprint import (
 )
 from scopewrite.commands.commit import cmd_commit_list, cmd_commit_task
 from scopewrite.commands.commit_msg import cmd_commit_msg
+from scopewrite.commands.pr_desc import cmd_pr_desc
 from scopewrite.commands.doctor import cmd_doctor
 from scopewrite.commands.init import cmd_init
 from scopewrite.commands.scan import cmd_scan
@@ -388,6 +389,14 @@ def commit_task_cmd(
 def commit_list() -> None:
     """List commits recorded by ScopeWrite."""
     cmd_commit_list()
+
+
+@app.command("pr-desc")
+def pr_desc(
+    task_id: str = typer.Argument(..., help="Task ID to generate a PR description for (e.g. p1-t1)"),
+) -> None:
+    """Generate a PR description artifact for a task. Does not create a PR."""
+    cmd_pr_desc(task_id)
 
 
 @app.command("commit-msg")

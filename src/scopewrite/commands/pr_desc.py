@@ -1,0 +1,30 @@
+"""sw pr-desc — generate a PR description artifact without calling GitHub."""
+
+from __future__ import annotations
+
+import typer
+
+from scopewrite import console as c
+from scopewrite.console import console
+from scopewrite.commands._helpers import require_project_root
+from scopewrite.pr_desc import generate_and_save_pr_desc
+
+
+def cmd_pr_desc(task_id: str) -> None:
+    """Generate and save a PR description for a task. Does not create a PR."""
+    project_root = require_project_root()
+
+    c.rule(f"PR Description: {task_id}")
+    console.print()
+
+    try:
+        with console.status("Generating PR description…"):
+            result = generate_and_save_pr_desc(project_root, task_id)
+    except ValueError as exc:
+        c.error(str(exc))
+        raise typer.Exit(1) from exc
+
+    console.print(result.body)
+    c.muted(f"Saved:  {result.artifact_path}")
+    console.print()
+    c.muted("Review the description above, then open a PR manually.")
