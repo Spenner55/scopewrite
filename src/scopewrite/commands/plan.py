@@ -10,7 +10,6 @@ from rich.table import Table
 
 from scopewrite import console as c
 from scopewrite.blueprint import BLUEPRINT_SPECS
-from scopewrite.commands.blueprint import cmd_blueprint_list
 from scopewrite.config import load_config
 from scopewrite.console import console
 from scopewrite.planner import (
@@ -25,8 +24,8 @@ from scopewrite.planner import (
 from scopewrite.state import STATE_DIR, find_project_root
 
 
-def cmd_plan_generate(model: Optional[str] = None) -> None:
-    """Generate an implementation plan from approved blueprints using Claude."""
+def cmd_plan_generate(generator: Optional[str] = None) -> None:
+    """Generate an implementation plan from approved blueprints."""
     project_root = find_project_root(Path.cwd())
     if project_root is None:
         c.error("Not inside a ScopeWrite project. Run 'sw init' or 'sw new' first.")
@@ -42,18 +41,31 @@ def cmd_plan_generate(model: Optional[str] = None) -> None:
         raise typer.Exit(1)
 
     cfg = load_config(project_root)
-    resolved_model = model or cfg.anthropic.model
+    resolved_generator = generator or cfg.agent.plan_generator
 
     total = len(BLUEPRINT_SPECS)
     approved = len(blueprints)
     c.rule("Generating Implementation Plan")
-    c.info(f"Model: {resolved_model}")
+    c.info(f"Generator: {resolved_generator}")
+    if resolved_generator == "anthropic":
+        c.info(f"Model: {cfg.agent.plan_anthropic_model}")
+    elif resolved_generator == "ollama":
+        c.info(f"Model: {cfg.agent.ollama_model}  Host: {cfg.agent.ollama_host}")
     c.info(f"Blueprints: {approved}/{total} approved")
     console.print()
 
+    agent_cfg = cfg.agent.model_copy(update={"generator": resolved_generator})
+    model = cfg.agent.plan_anthropic_model if resolved_generator == "anthropic" else None
+
     content_parts: list[str] = []
     try:
-        for chunk in stream_plan(blueprints, project_root, model=resolved_model, max_tokens=cfg.anthropic.max_tokens):
+        for chunk in stream_plan(
+            blueprints,
+            project_root,
+            agent_cfg=agent_cfg,
+            model=model,
+            max_tokens=cfg.anthropic.max_tokens,
+        ):
             print(chunk, end="", flush=True)
             content_parts.append(chunk)
     except RuntimeError as exc:
@@ -67,7 +79,7 @@ def cmd_plan_generate(model: Optional[str] = None) -> None:
     try:
         phases = parse_plan(raw_yaml)
     except (ValueError, Exception) as exc:
-        c.error(f"Failed to parse plan from Claude's output: {exc}")
+        c.error(f"Failed to parse plan from output: {exc}")
         c.muted("Raw output saved for debugging — retry 'sw plan generate'.")
         (project_root / STATE_DIR / "plan-raw.txt").write_text(raw_yaml, encoding="utf-8")
         raise typer.Exit(1) from exc
@@ -137,4 +149,4 @@ def cmd_plan_approve() -> None:
     phases = load_plan(project_root)
     task_total = sum(len(ph.tasks) for ph in phases) if phases else 0
     c.success(f"Plan approved — {len(phases) if phases else 0} phases, {task_total} tasks ready.")
-    c.muted("Next: sw run (coming soon) to start the first task.")
+    c.muted("Next: sw run next  to start the first task.")

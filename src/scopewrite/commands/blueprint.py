@@ -22,8 +22,8 @@ from scopewrite.db.schema import connect
 from scopewrite.state import STATE_DIR, find_project_root
 
 
-def cmd_blueprint_generate(model: Optional[str] = None) -> None:
-    """Generate all blueprint documents from intake data using Claude."""
+def cmd_blueprint_generate(generator: Optional[str] = None) -> None:
+    """Generate all blueprint documents from intake data using the configured generator."""
     project_root = find_project_root(Path.cwd())
     if project_root is None:
         c.error("Not inside a ScopeWrite project. Run 'sw init' or 'sw new' first.")
@@ -35,11 +35,19 @@ def cmd_blueprint_generate(model: Optional[str] = None) -> None:
         raise typer.Exit(1)
 
     cfg = load_config(project_root)
-    resolved_model = model or cfg.anthropic.model
+    resolved_generator = generator or cfg.agent.blueprint_generator
+    model = cfg.agent.blueprint_anthropic_model
     max_tokens = cfg.anthropic.max_tokens
 
+    # Override the generator on the agent config so stream_blueprint sees it.
+    agent_cfg = cfg.agent.model_copy(update={"generator": resolved_generator})
+
     c.rule(f"Generating Blueprints — {intake.name}")
-    c.info(f"Model: {resolved_model}")
+    c.info(f"Generator: {resolved_generator}")
+    if resolved_generator == "anthropic":
+        c.info(f"Model: {model}")
+    elif resolved_generator == "ollama":
+        c.info(f"Model: {cfg.agent.ollama_model}  Host: {cfg.agent.ollama_host}")
     c.info(f"Stack: {intake.stack_preset}")
     console.print()
 
@@ -50,7 +58,9 @@ def cmd_blueprint_generate(model: Optional[str] = None) -> None:
         content_parts: list[str] = []
 
         try:
-            for chunk in stream_blueprint(spec, intake, model=resolved_model, max_tokens=max_tokens):
+            for chunk in stream_blueprint(
+                spec, intake, agent_cfg=agent_cfg, model=model, max_tokens=max_tokens
+            ):
                 print(chunk, end="", flush=True)
                 content_parts.append(chunk)
         except RuntimeError as exc:

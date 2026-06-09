@@ -1,17 +1,26 @@
-"""Phase + task plan generation via Claude API."""
+"""Phase + task plan generation."""
 
 from __future__ import annotations
 
-import os
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Iterator, Optional
+from typing import TYPE_CHECKING, Iterator, Optional
 
 import yaml
 
-from scopewrite.blueprint import load_intake
+from scopewrite.blueprint import (
+    _stream_anthropic,
+    _stream_claude_code,
+    _stream_codex,
+    _stream_ollama,
+    load_intake,
+)
+from scopewrite.config import load_config
 from scopewrite.db.schema import connect
 from scopewrite.state import STATE_DIR, load_profile
+
+if TYPE_CHECKING:
+    from scopewrite.config import AgentConfig
 
 
 @dataclass
@@ -92,23 +101,16 @@ def _format_blueprints(blueprints: dict[str, str]) -> str:
 def stream_plan(
     blueprints: dict[str, str],
     project_root: Path,
-    model: str = "claude-opus-4-8",
+    agent_cfg: "Optional[AgentConfig]" = None,
+    model: Optional[str] = None,
     max_tokens: int = 4096,
 ) -> Iterator[str]:
-    """Stream plan YAML from Claude. Raises RuntimeError on config issues."""
-    try:
-        import anthropic
-    except ImportError as exc:
-        raise RuntimeError(
-            "The 'anthropic' package is required.\nInstall it: pip install anthropic"
-        ) from exc
-
-    api_key = os.environ.get("ANTHROPIC_API_KEY", "")
-    if not api_key:
-        raise RuntimeError(
-            "ANTHROPIC_API_KEY environment variable is not set.\n"
-            "Export it: export ANTHROPIC_API_KEY=sk-ant-..."
-        )
+    """Stream plan YAML from the configured generator (ollama, claude-code, codex, or anthropic)."""
+    if agent_cfg is None:
+        cfg = load_config(project_root)
+        agent_cfg = cfg.agent
+        if max_tokens == 4096:
+            max_tokens = load_config(project_root).anthropic.max_tokens
 
     intake = load_intake(project_root)
     system_parts = [
@@ -131,35 +133,59 @@ def stream_plan(
     system_prompt = "\n".join(system_parts)
     user_prompt = _PLAN_PROMPT.format(blueprints=_format_blueprints(blueprints))
 
-    client = anthropic.Anthropic(api_key=api_key)
-    try:
-        with client.messages.stream(
-            model=model,
-            max_tokens=max_tokens,
-            system=system_prompt,
-            messages=[{"role": "user", "content": user_prompt}],
-        ) as stream:
-            for text in stream.text_stream:
-                yield text
-    except anthropic.AuthenticationError as exc:
-        raise RuntimeError("ANTHROPIC_API_KEY is invalid.") from exc
-    except anthropic.RateLimitError as exc:
-        raise RuntimeError("Claude API rate limit hit. Wait a moment and retry.") from exc
-    except anthropic.APIConnectionError as exc:
-        raise RuntimeError("Cannot reach Anthropic API. Check your internet connection.") from exc
-    except Exception as exc:  # pragma: no cover
-        raise RuntimeError(f"Claude API error: {exc}") from exc
+    generator = agent_cfg.generator if hasattr(agent_cfg, "generator") else "ollama"
+
+    if generator == "claude-code":
+        yield from _stream_claude_code(system_prompt, user_prompt, agent_cfg.claude_code_cmd)
+    elif generator == "codex":
+        yield from _stream_codex(system_prompt, user_prompt, agent_cfg.codex_cmd)
+    elif generator == "ollama":
+        yield from _stream_ollama(system_prompt, user_prompt, agent_cfg.ollama_host, agent_cfg.ollama_model)
+    else:
+        if not model:
+            raise RuntimeError(
+                "No model set for the 'anthropic' generator.\n"
+                "Set agent.plan_anthropic_model in ~/.scopewrite/config.yml or use --ollama."
+            )
+        yield from _stream_anthropic(system_prompt, user_prompt, model, max_tokens)
 
 
 def parse_plan(yaml_text: str) -> list[PlanPhase]:
     """Parse YAML plan text into PlanPhase list. Raises ValueError on bad structure."""
-    # Strip markdown fences if Claude wrapped the output anyway
+    import re
     text = yaml_text.strip()
-    if text.startswith("```"):
+
+    # Strip <think>...</think> blocks produced by reasoning models (e.g. qwen3, deepseek-r1)
+    text = re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL).strip()
+
+    # Strip markdown fences regardless of language tag (```yaml, ```yml, ```, etc.)
+    if "```" in text:
         lines = text.splitlines()
-        text = "\n".join(line for line in lines if not line.startswith("```"))
+        filtered: list[str] = []
+        for line in lines:
+            stripped = line.strip()
+            if stripped.startswith("```"):
+                continue
+            filtered.append(line)
+        text = "\n".join(filtered).strip()
+
+    # If there's preamble before the YAML, find the first "phases:" line and trim to it
+    if not text.startswith("phases:"):
+        idx = text.find("\nphases:")
+        if idx != -1:
+            text = text[idx + 1:]
+        else:
+            # Last resort: find "phases:" anywhere
+            idx = text.find("phases:")
+            if idx != -1:
+                text = text[idx:]
 
     data = yaml.safe_load(text)
+
+    # Handle bare list (Claude omitted the "phases:" wrapper)
+    if isinstance(data, list):
+        data = {"phases": data}
+
     if not isinstance(data, dict) or "phases" not in data:
         raise ValueError("Plan YAML must contain a 'phases' key at the top level.")
 

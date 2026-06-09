@@ -22,6 +22,7 @@ from scopewrite.commands.status import cmd_status
 from scopewrite.commands.templates import cmd_templates_list, cmd_templates_show
 from scopewrite.commands.validate import cmd_validate_list, cmd_validate_run
 from scopewrite.config import ensure_global_config
+from scopewrite.defaults import RUN_ADAPTER
 
 app = typer.Typer(
     name="sw",
@@ -122,10 +123,25 @@ def status() -> None:
 
 @blueprint_app.command("generate")
 def blueprint_generate(
-    model: str = typer.Option(None, "--model", "-m", help="Override Claude model for this run"),
+    use_claude: bool = typer.Option(False, "--claude", help="Use Anthropic API generator"),
+    use_codex: bool = typer.Option(False, "--codex", help="Use OpenAI Codex generator"),
+    use_ollama: bool = typer.Option(False, "--ollama", help="Use local Ollama generator"),
 ) -> None:
-    """Generate all blueprint documents using Claude."""
-    cmd_blueprint_generate(model=model)
+    """Generate all blueprint documents using the configured generator."""
+    flags = [use_claude, use_codex, use_ollama]
+    if sum(flags) > 1:
+        typer.echo("Error: only one of --claude, --codex, --ollama may be specified at a time.", err=True)
+        raise typer.Exit(1)
+
+    generator: str | None = None
+    if use_claude:
+        generator = "anthropic"
+    elif use_codex:
+        generator = "codex"
+    elif use_ollama:
+        generator = "ollama"
+
+    cmd_blueprint_generate(generator=generator)
 
 
 @blueprint_app.command("list")
@@ -145,10 +161,25 @@ def blueprint_approve(
 
 @plan_app.command("generate")
 def plan_generate(
-    model: str = typer.Option(None, "--model", "-m", help="Override Claude model for this run"),
+    use_claude: bool = typer.Option(False, "--claude", help="Use Anthropic API generator"),
+    use_codex: bool = typer.Option(False, "--codex", help="Use OpenAI Codex generator"),
+    use_ollama: bool = typer.Option(False, "--ollama", help="Use local Ollama generator"),
 ) -> None:
     """Generate an implementation plan from approved blueprints."""
-    cmd_plan_generate(model=model)
+    flags = [use_claude, use_codex, use_ollama]
+    if sum(flags) > 1:
+        typer.echo("Error: only one of --claude, --codex, --ollama may be specified at a time.", err=True)
+        raise typer.Exit(1)
+
+    generator: str | None = None
+    if use_claude:
+        generator = "anthropic"
+    elif use_codex:
+        generator = "codex"
+    elif use_ollama:
+        generator = "ollama"
+
+    cmd_plan_generate(generator=generator)
 
 
 @plan_app.command("list")
@@ -186,7 +217,7 @@ def prompts_show(
 @run_app.command("task")
 def run_task_cmd(
     task_id: str = typer.Argument(..., help="Task ID to run (e.g. p1-t1)"),
-    adapter: str = typer.Option("claude-code", "--adapter", "-a", help="Agent adapter to use"),
+    adapter: str = typer.Option(RUN_ADAPTER, "--adapter", "-a", help="Agent adapter to use"),
 ) -> None:
     """Execute a specific task using an agent adapter."""
     cmd_run_task(task_id, adapter)
@@ -194,7 +225,7 @@ def run_task_cmd(
 
 @run_app.command("next")
 def run_next_cmd(
-    adapter: str = typer.Option("claude-code", "--adapter", "-a", help="Agent adapter to use"),
+    adapter: str = typer.Option(RUN_ADAPTER, "--adapter", "-a", help="Agent adapter to use"),
 ) -> None:
     """Execute the next pending task."""
     cmd_run_next(adapter)

@@ -14,6 +14,7 @@ from scopewrite.config import load_config
 from scopewrite.git_utils import (
     commit_task,
     default_commit_message,
+    generate_commit_message,
     get_task_title,
     git_status_short,
     list_commits,
@@ -40,7 +41,17 @@ def cmd_commit_task(task_id: str, message: Optional[str], yes: bool) -> None:
         if title is None:
             c.error(f"Task '{task_id}' not found in the database.")
             raise typer.Exit(1)
-        message = default_commit_message(task_id, title)
+        if cfg.agent.commit_generator == "ollama":
+            try:
+                c.muted("Generating commit message with Ollama...")
+                message = generate_commit_message(
+                    project_root, cfg.agent.ollama_host, cfg.agent.ollama_model
+                )
+            except RuntimeError as exc:
+                c.warn(f"Ollama unavailable — using default message. ({exc})")
+                message = default_commit_message(task_id, title)
+        else:
+            message = default_commit_message(task_id, title)
 
     # Show what will be committed
     status = git_status_short(project_root)

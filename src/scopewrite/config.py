@@ -4,14 +4,38 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-from typing import Literal
+from typing import Literal, Optional
 
 import yaml
 from pydantic import BaseModel, Field
 
+from scopewrite.defaults import (
+    BLUEPRINT_GENERATOR,
+    BLUEPRINT_ANTHROPIC_MODEL,
+    COMMIT_GENERATOR,
+    PLAN_GENERATOR,
+    PLAN_ANTHROPIC_MODEL,
+    RUN_ADAPTER,
+    RUN_CLAUDE_MODEL,
+)
+
 
 class AgentConfig(BaseModel):
     preferred: Literal["claude-code", "codex", "manual"] = "claude-code"
+
+    # Per-command generator/adapter defaults.
+    # Change the source values in src/scopewrite/defaults.py, or override in config.yml.
+    blueprint_generator: str = BLUEPRINT_GENERATOR
+    plan_generator: str = PLAN_GENERATOR
+    run_adapter: str = RUN_ADAPTER
+    commit_generator: str = COMMIT_GENERATOR
+
+    # Anthropic model used when --claude is passed to blueprint/plan generate.
+    blueprint_anthropic_model: str = BLUEPRINT_ANTHROPIC_MODEL
+    plan_anthropic_model: str = PLAN_ANTHROPIC_MODEL
+    run_claude_model: str = RUN_CLAUDE_MODEL
+
+    # Tool configuration
     claude_code_cmd: str = "claude"
     codex_cmd: str = "codex"
     ollama_model: str = "llama3"
@@ -32,7 +56,6 @@ class SafetyConfig(BaseModel):
 
 
 class AnthropicConfig(BaseModel):
-    model: str = "claude-opus-4-8"
     max_tokens: int = 4096
 
 

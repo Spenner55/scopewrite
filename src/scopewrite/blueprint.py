@@ -1,15 +1,22 @@
-"""Blueprint generation via Claude API."""
+"""Blueprint generation — dispatches to claude-code, codex, ollama, or anthropic."""
 
 from __future__ import annotations
 
+import json
 import os
+import subprocess
+import tempfile
+import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterator, Optional
+from typing import TYPE_CHECKING, Iterator, Optional
 
 import yaml
 
 from scopewrite.state import STATE_DIR
+
+if TYPE_CHECKING:
+    from scopewrite.config import AgentConfig
 
 
 @dataclass
@@ -188,52 +195,182 @@ def _build_system_prompt(intake: IntakeData) -> str:
     return "\n".join(lines)
 
 
-def stream_blueprint(
-    spec: BlueprintSpec,
-    intake: IntakeData,
-    model: str = "claude-opus-4-8",
-    max_tokens: int = 4096,
-) -> Iterator[str]:
-    """Stream blueprint text chunks from Claude. Raises RuntimeError on config issues."""
+def _stream_claude_code(system_prompt: str, user_prompt: str, cmd: str) -> Iterator[str]:
+    """Stream output from the Claude Code CLI (subscription-based, no API tokens)."""
+    full_prompt = f"{system_prompt}\n\n{user_prompt}"
+    try:
+        proc = subprocess.Popen(
+            [cmd, "-p", full_prompt],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            bufsize=1,
+        )
+    except FileNotFoundError:
+        raise RuntimeError(
+            f"Claude Code CLI not found: '{cmd}'\n"
+            "Install it: npm install -g @anthropic-ai/claude-code"
+        )
+    assert proc.stdout is not None
+    for line in proc.stdout:
+        yield line
+    proc.wait()
+    if proc.returncode != 0:
+        assert proc.stderr is not None
+        stderr = proc.stderr.read().strip()
+        raise RuntimeError(f"claude exited {proc.returncode}: {stderr}")
+
+
+def _stream_codex(system_prompt: str, user_prompt: str, cmd: str) -> Iterator[str]:
+    """Run Codex CLI in a temp dir and yield the generated output.md content."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmpdir_path = Path(tmpdir)
+        instructions = tmpdir_path / "instructions.md"
+        output_file = tmpdir_path / "output.md"
+
+        instructions.write_text(
+            f"CONTEXT:\n{system_prompt}\n\nTASK:\n{user_prompt}\n\n"
+            "Write your complete response as a well-formatted markdown document "
+            "to the file 'output.md' in the current directory.",
+            encoding="utf-8",
+        )
+
+        task = (
+            "Read 'instructions.md' and write a complete markdown document "
+            "response to 'output.md'. Follow all instructions exactly."
+        )
+
+        try:
+            result = subprocess.run(
+                [cmd, "--full-auto", "-q", task],
+                cwd=tmpdir,
+                capture_output=True,
+                text=True,
+                timeout=180,
+            )
+        except FileNotFoundError:
+            raise RuntimeError(
+                f"Codex CLI not found: '{cmd}'\n"
+                "Install it: npm install -g @openai/codex"
+            )
+
+        if output_file.exists():
+            yield output_file.read_text(encoding="utf-8")
+        elif result.stdout.strip():
+            yield result.stdout
+        else:
+            raise RuntimeError(
+                f"codex produced no output (exit {result.returncode}).\n"
+                f"stderr: {result.stderr[:400]}"
+            )
+
+
+def _stream_ollama(system_prompt: str, user_prompt: str, host: str, model: str) -> Iterator[str]:
+    """Stream tokens from a local Ollama instance."""
+    url = f"{host.rstrip('/')}/api/generate"
+    payload = json.dumps({
+        "model": model,
+        "system": system_prompt,
+        "prompt": user_prompt,
+        "stream": True,
+        "think": False,
+        "options": {"num_ctx": 32768},
+    }).encode()
+
+    req = urllib.request.Request(
+        url, data=payload, headers={"Content-Type": "application/json"}
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=600) as resp:
+            for raw_line in resp:
+                if not raw_line.strip():
+                    continue
+                chunk = json.loads(raw_line.decode())
+                token = chunk.get("response", "")
+                if token:
+                    yield token
+                if chunk.get("done"):
+                    break
+    except urllib.error.URLError as exc:
+        raise RuntimeError(
+            f"Cannot reach Ollama at {host}.\n"
+            "Make sure Ollama is running: ollama serve"
+        ) from exc
+    except Exception as exc:
+        raise RuntimeError(f"Ollama error: {exc}") from exc
+
+
+def _stream_anthropic(system_prompt: str, user_prompt: str, model: str, max_tokens: int) -> Iterator[str]:
+    """Stream tokens from the Anthropic API (requires ANTHROPIC_API_KEY)."""
     try:
         import anthropic
     except ImportError as exc:
         raise RuntimeError(
-            "The 'anthropic' package is required for blueprint generation.\n"
+            "The 'anthropic' package is required for the 'anthropic' generator.\n"
             "Install it: pip install anthropic"
         ) from exc
 
     api_key = os.environ.get("ANTHROPIC_API_KEY", "")
     if not api_key:
         raise RuntimeError(
-            "ANTHROPIC_API_KEY environment variable is not set.\n"
-            "Get an API key at https://console.anthropic.com/ and export it:\n"
-            "  export ANTHROPIC_API_KEY=sk-ant-..."
+            "ANTHROPIC_API_KEY is not set.\n"
+            "Set it or switch generator to 'claude-code', 'codex', or 'ollama' in config."
         )
 
     client = anthropic.Anthropic(api_key=api_key)
-
     try:
         with client.messages.stream(
             model=model,
             max_tokens=max_tokens,
-            system=_build_system_prompt(intake),
-            messages=[{"role": "user", "content": spec.prompt}],
+            system=system_prompt,
+            messages=[{"role": "user", "content": user_prompt}],
         ) as stream:
             for text in stream.text_stream:
                 yield text
     except anthropic.AuthenticationError as exc:
-        raise RuntimeError(
-            "ANTHROPIC_API_KEY is invalid. Check the key at https://console.anthropic.com/"
-        ) from exc
+        raise RuntimeError("ANTHROPIC_API_KEY is invalid.") from exc
     except anthropic.RateLimitError as exc:
-        raise RuntimeError("Claude API rate limit hit. Wait a moment and retry.") from exc
+        raise RuntimeError("Anthropic API rate limit hit. Wait a moment and retry.") from exc
     except anthropic.APIConnectionError as exc:
-        raise RuntimeError(
-            "Cannot reach Anthropic API. Check your internet connection."
-        ) from exc
+        raise RuntimeError("Cannot reach Anthropic API. Check your internet connection.") from exc
     except Exception as exc:  # pragma: no cover
-        raise RuntimeError(f"Claude API error: {exc}") from exc
+        raise RuntimeError(f"Anthropic API error: {exc}") from exc
+
+
+def stream_blueprint(
+    spec: BlueprintSpec,
+    intake: IntakeData,
+    agent_cfg: "Optional[AgentConfig]" = None,
+    model: "Optional[str]" = None,
+    max_tokens: int = 4096,
+) -> Iterator[str]:
+    """Dispatch blueprint generation to the configured backend."""
+    system_prompt = _build_system_prompt(intake)
+
+    if agent_cfg is None:
+        generator, claude_cmd, codex_cmd, ollama_host, ollama_model = (
+            "anthropic", "claude", "codex", "http://localhost:11434", "llama3"
+        )
+    else:
+        generator = agent_cfg.generator
+        claude_cmd = agent_cfg.claude_code_cmd
+        codex_cmd = agent_cfg.codex_cmd
+        ollama_host = agent_cfg.ollama_host
+        ollama_model = agent_cfg.ollama_model
+
+    if generator == "claude-code":
+        yield from _stream_claude_code(system_prompt, spec.prompt, claude_cmd)
+    elif generator == "codex":
+        yield from _stream_codex(system_prompt, spec.prompt, codex_cmd)
+    elif generator == "ollama":
+        yield from _stream_ollama(system_prompt, spec.prompt, ollama_host, ollama_model)
+    else:
+        if not model:
+            raise RuntimeError(
+                "No model set for the 'anthropic' generator.\n"
+                "Set agent.blueprint_anthropic_model in ~/.scopewrite/config.yml or use --claude."
+            )
+        yield from _stream_anthropic(system_prompt, spec.prompt, model, max_tokens)
 
 
 def save_blueprint(project_root: Path, filename: str, content: str) -> Path:

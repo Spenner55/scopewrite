@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import json
 import subprocess
+import urllib.error
+import urllib.request
 from pathlib import Path
 from typing import Optional
 
@@ -92,3 +95,45 @@ def get_task_title(project_root: Path, task_id: str) -> Optional[str]:
 
 def default_commit_message(task_id: str, task_title: str) -> str:
     return f"feat({task_id}): {task_title}"
+
+
+def _call_ollama(prompt: str, host: str, model: str) -> str:
+    """Blocking Ollama call. Returns the response text."""
+    url = f"{host.rstrip('/')}/api/generate"
+    payload = json.dumps({"model": model, "prompt": prompt, "stream": False}).encode()
+    req = urllib.request.Request(url, data=payload, headers={"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            data = json.loads(resp.read().decode())
+            return data.get("response", "").strip()
+    except urllib.error.URLError as exc:
+        raise RuntimeError(
+            f"Cannot reach Ollama at {host}.\n"
+            "Make sure Ollama is running: ollama serve"
+        ) from exc
+
+
+def generate_commit_message(project_root: Path, host: str, model: str) -> str:
+    """Ask Ollama to write a conventional commit message from the current git diff."""
+    status = subprocess.run(
+        ["git", "status", "--short"],
+        cwd=str(project_root), capture_output=True, text=True,
+    ).stdout.strip()
+
+    diff = subprocess.run(
+        ["git", "diff", "HEAD"],
+        cwd=str(project_root), capture_output=True, text=True,
+    ).stdout[:3000]
+
+    prompt = (
+        "Write a git commit message for these changes.\n\n"
+        "Rules:\n"
+        "- One line only, no newlines\n"
+        "- Format: type(scope): description\n"
+        "- Types: feat, fix, refactor, docs, test, chore\n"
+        "- Description is lowercase, imperative, max 72 chars total\n"
+        "- Output ONLY the commit message line, nothing else\n\n"
+        f"Git status:\n{status}\n\n"
+        f"Diff:\n{diff}"
+    )
+    return _call_ollama(prompt, host, model)
