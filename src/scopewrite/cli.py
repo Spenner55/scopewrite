@@ -423,9 +423,17 @@ def commit_task_cmd(
     task_id: str = typer.Argument(..., help="Task ID to commit changes for (e.g. p1-t1)"),
     message: str = typer.Option(None, "--message", "-m", help="Override the commit message"),
     yes: bool = typer.Option(False, "--yes", "-y", help="Skip approval prompt"),
+    force: bool = typer.Option(
+        False, "--force", help="Bypass the audit-before-commit gate (prints a warning)"
+    ),
+    include_state: bool = typer.Option(
+        False,
+        "--include-state",
+        help="Also commit ScopeWrite local state files (state.db, transcripts, prompts)",
+    ),
 ) -> None:
     """Stage and commit changes for a task."""
-    cmd_commit_task(task_id, message, yes)
+    cmd_commit_task(task_id, message, yes, force=force, include_state=include_state)
 
 
 @commit_app.command("list")
@@ -437,9 +445,12 @@ def commit_list() -> None:
 @app.command("pr-desc")
 def pr_desc(
     task_id: str = typer.Argument(..., help="Task ID to generate a PR description for (e.g. p1-t1)"),
+    force: bool = typer.Option(
+        False, "--force", help="Bypass the audit-before-commit gate (prints a warning)"
+    ),
 ) -> None:
     """Generate a PR description artifact for a task. Does not create a PR."""
-    cmd_pr_desc(task_id)
+    cmd_pr_desc(task_id, force=force)
 
 
 @app.command("history")
@@ -455,9 +466,12 @@ def history(
 def commit_msg(
     task_id: str = typer.Argument(..., help="Task ID to generate a commit message for (e.g. p1-t1)"),
     ollama: bool = typer.Option(False, "--ollama", help="Use Ollama to generate the message"),
+    force: bool = typer.Option(
+        False, "--force", help="Bypass the audit-before-commit gate (prints a warning)"
+    ),
 ) -> None:
     """Generate a commit message artifact for a task. Does not stage or commit."""
-    cmd_commit_msg(task_id, use_ollama=ollama)
+    cmd_commit_msg(task_id, use_ollama=ollama, force=force)
 
 
 @templates_app.command("list")

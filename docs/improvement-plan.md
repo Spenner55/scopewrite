@@ -335,9 +335,9 @@ A second issue: the timed-out callback thread is a daemon still blocked on `inpu
 - [x] 1.2 CI (GitHub Actions matrix on 3.11/3.12)
 
 **Phase 2**
-- [ ] 1.3 Enforce declared safety flags (audit_before_commit_required, prompt_review_required, auto_commit/auto_push, approval_unknown_prompt_policy)
-- [ ] 2.1 Path-scoped commits (honor allowed_files/forbidden_files; never stage state.db by default)
-- [ ] 2.2 Use permission policy in approval bridge (replace _classify_risk with check_command)
+- [x] 1.3 Enforce declared safety flags (audit_before_commit_required, prompt_review_required, auto_commit/auto_push, approval_unknown_prompt_policy)
+- [x] 2.1 Path-scoped commits (honor allowed_files/forbidden_files; never stage state.db by default)
+- [x] 2.2 Use permission policy in approval bridge (replace _classify_risk with check_command)
 
 **Phase 3**
 - [ ] 1.4 Fix Codex run adapter (align with `codex exec`, thread model/permission mode)

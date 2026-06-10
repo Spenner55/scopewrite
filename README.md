@@ -206,6 +206,11 @@ Before execution, ScopeWrite requires an approved plan, an approved task file, a
 sw run task p1-t1 --allow-dirty
 ```
 
+With `safety.prompt_review_required: true` (the default), ScopeWrite prints the
+prompt path and asks for confirmation before launching a real agent. The gate is
+skipped for the `fake` and `manual` adapters; in a non-interactive session it
+denies the run with an error instead of prompting.
+
 For Claude Code permission behavior:
 
 ```bash
@@ -213,6 +218,16 @@ sw run task p1-t1 --permission-mode acceptEdits
 sw run task p1-t1 --permission-mode auto
 sw run task p1-t1 --permission-mode bypassPermissions
 ```
+
+When an agent asks permission to run a command, the approval bridge checks the
+command against ScopeWrite's permission policy: block-class commands (e.g.
+`curl … | sh`, `git push --force`) are auto-denied without prompting, and
+ask-class commands (package installs, `sudo`, network fetches) show the policy
+reason in the approval prompt.
+
+**Known limitation:** in `bypassPermissions` mode the agent never emits
+approval prompts, so the bridge — and this policy — cannot intercept anything.
+The policy only governs prompts that are actually surfaced.
 
 ### 6. Validate
 
@@ -279,6 +294,11 @@ Artifacts are written to:
 .scopewrite/pr-descriptions/
 ```
 
+With `safety.audit_before_commit_required: true` (the default), both commands —
+and `sw commit task` — refuse to run until the task has an audit whose verdict
+is not `fail`. Run `sw audit run <task-id>` first, or pass `--force` to
+override with a warning.
+
 ### 9. Commit Changes
 
 Use ScopeWrite's guarded commit flow:
@@ -287,11 +307,22 @@ Use ScopeWrite's guarded commit flow:
 sw commit task p1-t1
 ```
 
+Commits are scoped to the task's file contract:
+
+- If the task file defines `allowed_files`, only matching changes are staged;
+  everything else is left uncommitted.
+- ScopeWrite local state (`state.db`, transcripts, prompts) is never staged
+  unless you pass `--include-state`.
+- If any staged change matches the task's `forbidden_files`, the commit is
+  refused outright.
+
 Override the message or skip the confirmation prompt:
 
 ```bash
 sw commit task p1-t1 --message "Implement task p1-t1"
 sw commit task p1-t1 --yes
+sw commit task p1-t1 --include-state   # also commit ScopeWrite state files
+sw commit task p1-t1 --force           # bypass the audit gate (warns)
 ```
 
 View commit records:
@@ -371,8 +402,6 @@ safety:
   require_blueprint_approval: true
   require_task_approval: true
   require_commit_approval: true
-  auto_commit: false
-  auto_push: false
   prompt_review_required: true
   audit_before_commit_required: true
 

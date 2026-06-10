@@ -592,7 +592,9 @@ class TestRunTaskNonInteractiveCLI:
         approve_plan(project_with_plan)
         monkeypatch.chdir(project_with_plan)
         cfg = ScopeWriteConfig(
-            safety=SafetyConfig(require_task_approval=False),
+            # prompt_review_required is off so the run gate doesn't block this
+            # non-interactive (CliRunner) invocation before run_task is reached.
+            safety=SafetyConfig(require_task_approval=False, prompt_review_required=False),
             agent={"ollama_timeout_seconds": 600},
         )
         monkeypatch.setattr("scopewrite.commands.run.load_config", lambda root: cfg)

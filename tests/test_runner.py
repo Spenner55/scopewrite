@@ -782,6 +782,13 @@ class TestConsoleApprovalPrompt:
         assert "claude-code" in out
         assert "elevated" in out
 
+    def test_output_shows_policy_reason_instead_of_risk(self, capsys, monkeypatch):
+        monkeypatch.setattr("builtins.input", lambda _: "n")
+        _console_approval_prompt(self._req(policy_reason="npm package install"))
+        out = capsys.readouterr().out
+        assert "npm package install" in out
+        assert "elevated" not in out
+
     def test_output_includes_command(self, capsys, monkeypatch):
         monkeypatch.setattr("builtins.input", lambda _: "n")
         _console_approval_prompt(self._req(command="pip install requests"))
@@ -879,10 +886,10 @@ class TestCodexApprovalDetector:
 
     def test_inspect_event_command_approval(self):
         det = self._det()
-        event = {"type": "command_approval", "command": "rm -rf /tmp/x"}
+        event = {"type": "command_approval", "command": "sudo rm -rf /tmp/x"}
         req = det.inspect_event(event)
         assert req is not None
-        assert req.command == "rm -rf /tmp/x"
+        assert req.command == "sudo rm -rf /tmp/x"
         assert req.risk == "elevated"
 
     def test_inspect_event_unrelated_type_returns_none(self):
