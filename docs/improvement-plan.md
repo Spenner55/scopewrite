@@ -345,7 +345,7 @@ A second issue: the timed-out callback thread is a daemon still blocked on `inpu
 - [x] 1.6 Fix stderr deadlock risk in blueprint streaming
 - [x] 1.7 Make approval-timeout semantics consistent
 - [x] 2.3 Close redaction coverage gaps (diffs, ledger, prompts)
-- [ ] 2.4 SQLite robustness (WAL, busy_timeout, indexes, stale-run recovery, sw doctor)
+- [x] 2.4 SQLite robustness (WAL, busy_timeout, indexes, stale-run recovery, sw doctor)
 
 **Phase 4**
 - [ ] 2.5 Single-instance lock per project (fcntl.flock on run.lock)

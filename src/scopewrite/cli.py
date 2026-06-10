@@ -139,9 +139,13 @@ def scan() -> None:
 
 
 @app.command("doctor")
-def doctor() -> None:
-    """Check environment for required tools."""
-    cmd_doctor()
+def doctor(
+    fix: bool = typer.Option(
+        False, "--fix", help="Repair stale 'running' runs (mark failed, reset tasks to planned)."
+    ),
+) -> None:
+    """Check environment for required tools and report DB health."""
+    cmd_doctor(fix=fix)
 
 
 @app.command("status")

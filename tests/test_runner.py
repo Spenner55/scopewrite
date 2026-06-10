@@ -412,6 +412,50 @@ class TestRunTask:
         conn.close()
         assert row["status"] == "done"
 
+    def test_keyboardinterrupt_finalizes_run(self, tmp_path):
+        """A KeyboardInterrupt mid-run (not an Exception) must still close the run row."""
+        _setup_project(tmp_path)
+        with (
+            patch("scopewrite.runner.ClaudeCodeAdapter.check_available", return_value=True),
+            patch("scopewrite.runner.run_agent_process", side_effect=KeyboardInterrupt()),
+        ):
+            with pytest.raises(KeyboardInterrupt):
+                run_task(tmp_path, "p1-t1")
+
+        from scopewrite.db.schema import connect
+        conn = connect(tmp_path)
+        run = conn.execute("SELECT status, exit_code FROM runs").fetchone()
+        task = conn.execute("SELECT status FROM tasks WHERE task_id = 'p1-t1'").fetchone()
+        conn.close()
+        assert run["status"] == "failed"
+        assert run["exit_code"] == 130
+        # task is failed (not stuck in_progress)
+        assert task["status"] == "failed"
+
+    def test_run_task_recovers_prior_stale_run(self, tmp_path):
+        """A leftover 'running' row from a crashed run is recovered before the new run."""
+        _setup_project(tmp_path)
+        from scopewrite.db.schema import connect, db_transaction
+        with db_transaction(tmp_path) as conn:
+            conn.execute(
+                "INSERT INTO runs (task_id, agent, status) VALUES ('p1-t1', 'claude-code', 'running')"
+            )
+            conn.execute("UPDATE tasks SET status = 'in_progress' WHERE task_id = 'p1-t1'")
+
+        with (
+            patch("scopewrite.runner.ClaudeCodeAdapter.check_available", return_value=True),
+            self._patch_run(["ok\n"], returncode=0),
+        ):
+            run_task(tmp_path, "p1-t1")
+
+        conn = connect(tmp_path)
+        rows = conn.execute("SELECT status, exit_code FROM runs ORDER BY id").fetchall()
+        conn.close()
+        # First (stale) run recovered to failed/130; new run done.
+        assert rows[0]["status"] == "failed"
+        assert rows[0]["exit_code"] == 130
+        assert rows[1]["status"] == "done"
+
     def test_run_task_invalid_permission_mode(self, tmp_path):
         _setup_project(tmp_path)
         with pytest.raises(RuntimeError, match="Invalid permission mode"):

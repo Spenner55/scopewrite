@@ -7,7 +7,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Iterator
 
-_CURRENT_VERSION = 4
+_CURRENT_VERSION = 5
 
 # Fresh-DB schema: all tables with CHECK constraints + schema_version tracking.
 # tasks.phase_id stores the stable phase slug (phases.phase_id), not the phases row id.
@@ -87,6 +87,11 @@ CREATE TABLE IF NOT EXISTS commits (
     sha        TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
+
+CREATE INDEX IF NOT EXISTS idx_tasks_phase_id ON tasks(phase_id);
+CREATE INDEX IF NOT EXISTS idx_runs_task_id ON runs(task_id);
+CREATE INDEX IF NOT EXISTS idx_validations_task_id ON validations(task_id);
+CREATE INDEX IF NOT EXISTS idx_commits_task_id ON commits(task_id);
 """
 
 
@@ -100,6 +105,10 @@ def connect(project_root: Path) -> sqlite3.Connection:
     conn = sqlite3.connect(str(db_path))
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
+    # Wait up to 5s for a competing writer instead of failing immediately with
+    # "database is locked"; WAL lets readers and a writer coexist without blocking.
+    conn.execute("PRAGMA busy_timeout = 5000")
+    conn.execute("PRAGMA journal_mode = WAL")
     return conn
 
 
@@ -232,8 +241,71 @@ def migrate_db(project_root: Path) -> None:
                 conn.execute("ALTER TABLE validations ADD COLUMN artifact_path TEXT")
             conn.execute("UPDATE schema_version SET version = 4")
             conn.commit()
+            version = 4
+
+        if version < 5:
+            # Indexes on the foreign-key-like TEXT columns we filter and join on.
+            # Guard each on table existence — partial legacy DBs may lack some tables.
+            for index, table, column in (
+                ("idx_tasks_phase_id", "tasks", "phase_id"),
+                ("idx_runs_task_id", "runs", "task_id"),
+                ("idx_validations_task_id", "validations", "task_id"),
+                ("idx_commits_task_id", "commits", "task_id"),
+            ):
+                exists = conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table' AND name=?",
+                    (table,),
+                ).fetchone()
+                if exists:
+                    conn.execute(
+                        f"CREATE INDEX IF NOT EXISTS {index} ON {table}({column})"
+                    )
+            conn.execute("UPDATE schema_version SET version = 5")
+            conn.commit()
     finally:
         conn.close()
+
+
+def find_stale_runs(project_root: Path) -> list[dict[str, object]]:
+    """Return runs still marked 'running' — left behind by a killed/crashed process.
+
+    A run is only ever 'running' while a live process owns it; once the DB is
+    reopened in a new process, any surviving 'running' row is stale.
+    """
+    conn = connect(project_root)
+    try:
+        rows = conn.execute(
+            "SELECT id, task_id, agent, started_at FROM runs "
+            "WHERE status = 'running' ORDER BY id"
+        ).fetchall()
+        return [dict(r) for r in rows]
+    finally:
+        conn.close()
+
+
+def recover_stale_runs(project_root: Path) -> list[dict[str, object]]:
+    """Mark stale 'running' runs as failed and reset their tasks to 'planned'.
+
+    Returns the list of runs that were repaired (same shape as find_stale_runs).
+    """
+    stale = find_stale_runs(project_root)
+    if not stale:
+        return []
+    with db_transaction(project_root) as conn:
+        for run in stale:
+            conn.execute(
+                "UPDATE runs SET status = 'failed', exit_code = 130, "
+                "finished_at = datetime('now') WHERE id = ?",
+                (run["id"],),
+            )
+            # Only reset tasks still claiming to be in progress; don't clobber a
+            # task that was completed by a later, successful run.
+            conn.execute(
+                "UPDATE tasks SET status = 'planned' "
+                "WHERE task_id = ? AND status = 'in_progress'",
+                (run["task_id"],),
+            )
+    return stale
 
 
 def init_db(project_root: Path) -> None:

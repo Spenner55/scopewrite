@@ -5,10 +5,13 @@ from __future__ import annotations
 import shutil
 import subprocess
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Optional
 
 from scopewrite import console as c
 from scopewrite.console import console
+from scopewrite.db.schema import find_stale_runs, recover_stale_runs
+from scopewrite.state import find_project_root
 
 
 @dataclass
@@ -37,8 +40,8 @@ def _check_binary(name: str, version_cmd: list[str], required: bool, hint: str) 
     return Check(name=name, required=required, found=True, version=version)
 
 
-def cmd_doctor() -> None:
-    """Check that required tools are available."""
+def cmd_doctor(fix: bool = False) -> None:
+    """Check that required tools are available, and report (or fix) DB health."""
     c.heading("ScopeWrite — Environment Check")
 
     checks = [
@@ -98,6 +101,46 @@ def cmd_doctor() -> None:
         c.success("All required tools found.")
     else:
         c.error("One or more required tools are missing. Fix above before continuing.")
+
+    _check_db_health(fix)
+
+
+def _check_db_health(fix: bool) -> None:
+    """Report stale 'running' runs left by interrupted executions; --fix repairs them."""
+    project_root = find_project_root(Path.cwd())
+    if project_root is None:
+        return
+
+    console.print()
+    c.heading("ScopeWrite — Database Health")
+
+    if fix:
+        recovered = recover_stale_runs(project_root)
+        if recovered:
+            for run in recovered:
+                console.print(
+                    f"  [success]✓[/success] reset task [bold]{run['task_id']}[/bold] "
+                    f"(run #{run['id']}, started {run['started_at']}) → planned"
+                )
+            c.success(f"Recovered {len(recovered)} stale run(s).")
+        else:
+            c.success("No stale runs to fix.")
+        return
+
+    stale = find_stale_runs(project_root)
+    if not stale:
+        c.success("No stale runs — DB is healthy.")
+        return
+
+    for run in stale:
+        console.print(
+            f"  [warning]–[/warning] task [bold]{run['task_id']}[/bold] has a run still "
+            f"marked 'running' (run #{run['id']}, started {run['started_at']})"
+        )
+    c.warn(
+        f"{len(stale)} stale run(s) found — likely an interrupted execution.\n"
+        "  Run 'sw doctor --fix' to mark them failed and reset their tasks to planned."
+    )
 
 
 def _check_ollama() -> Check:
