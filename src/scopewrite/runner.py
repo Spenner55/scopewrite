@@ -17,6 +17,7 @@ from scopewrite.agent_process import (
     CodexApprovalDetector,
     NonInteractiveApprovalError,
     RunTimeoutError,
+    UnknownPromptError,
     run_agent_process,
 )
 from scopewrite.db.schema import connect, db_transaction
@@ -109,7 +110,10 @@ def _console_approval_prompt(req: ApprovalRequest) -> bool:
     """Display an approval prompt to the user and return True if approved."""
     sys.stdout.write("\nAgent requests permission to run a command.\n\n")
     sys.stdout.write(f"Agent: {req.agent}\n")
-    sys.stdout.write(f"Risk: {req.risk}\n")
+    if req.policy_reason:
+        sys.stdout.write(f"Policy: {req.policy_reason}\n")
+    else:
+        sys.stdout.write(f"Risk: {req.risk}\n")
     if req.cwd:
         sys.stdout.write(f"Working directory: {req.cwd}\n")
     if req.command:
@@ -396,6 +400,7 @@ def run_task(
     transcript_max_bytes: int = 5_000_000,
     bridge_enabled: bool = True,
     approval_prompt_timeout_seconds: int = 300,
+    approval_unknown_prompt_policy: Literal["fail", "wait"] = "fail",
     approval_default_response: Literal["deny", "approve"] = "deny",
     approval_callback: Optional[Callable[[ApprovalRequest], bool]] = None,
     non_interactive: bool = False,
@@ -516,6 +521,7 @@ def run_task(
                 cb,
                 bridge_enabled=True,
                 approval_prompt_timeout_seconds=approval_prompt_timeout_seconds,
+                approval_unknown_prompt_policy=approval_unknown_prompt_policy,
                 approval_default_response=approval_default_response,
                 run_timeout_seconds=timeout_seconds,
                 non_interactive=non_interactive,
@@ -535,6 +541,12 @@ def run_task(
             raise RuntimeError(f"Agent timed out after {timeout_seconds}s") from exc
         except ApprovalTimeoutError as exc:
             transcript_lines.append(f"\n[APPROVAL TIMEOUT: {exc}]\n")
+            content = truncate_transcript("".join(transcript_lines), transcript_max_bytes)
+            transcript_path.write_text(content, encoding="utf-8")
+            _finish_task_run(project_root, run_id, task_id, 1)
+            raise RuntimeError(str(exc)) from exc
+        except UnknownPromptError as exc:
+            transcript_lines.append(f"\n[UNKNOWN PROMPT: {exc}]\n")
             content = truncate_transcript("".join(transcript_lines), transcript_max_bytes)
             transcript_path.write_text(content, encoding="utf-8")
             _finish_task_run(project_root, run_id, task_id, 1)

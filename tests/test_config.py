@@ -20,10 +20,11 @@ def test_default_config():
 
 def test_safety_mvp_defaults():
     cfg = ScopeWriteConfig()
-    assert cfg.safety.auto_commit is False
-    assert cfg.safety.auto_push is False
     assert cfg.safety.prompt_review_required is True
     assert cfg.safety.audit_before_commit_required is True
+    # auto_commit/auto_push were never enforced and have been removed.
+    assert "auto_commit" not in type(cfg.safety).model_fields
+    assert "auto_push" not in type(cfg.safety).model_fields
 
 
 def test_write_project_config_creates_file(tmp_path):
@@ -32,8 +33,8 @@ def test_write_project_config_creates_file(tmp_path):
     config_file = tmp_path / ".scopewrite" / "config.yml"
     assert config_file.exists()
     content = config_file.read_text()
-    assert "auto_commit: false" in content
-    assert "auto_push: false" in content
+    assert "auto_commit" not in content
+    assert "auto_push" not in content
     assert "prompt_review_required: true" in content
     assert "audit_before_commit_required: true" in content
 
@@ -50,8 +51,6 @@ def test_written_project_config_is_loadable(tmp_path):
     (tmp_path / ".scopewrite").mkdir()
     write_project_config(tmp_path)
     cfg = load_config(tmp_path)
-    assert cfg.safety.auto_commit is False
-    assert cfg.safety.auto_push is False
     assert cfg.safety.prompt_review_required is True
     assert cfg.safety.audit_before_commit_required is True
     assert cfg.safety.require_blueprint_approval is True

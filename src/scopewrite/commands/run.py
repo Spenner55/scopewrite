@@ -12,7 +12,8 @@ from scopewrite.commands._helpers import require_project_root
 from scopewrite.config import load_config
 from scopewrite.console import console
 from scopewrite.planner import has_approved_scoped_plan, is_plan_approved
-from scopewrite.runner import VALID_ADAPTERS, find_next_task, list_runs, run_task
+from scopewrite.prompt_gen import list_generated_prompts
+from scopewrite.runner import SYNTHETIC_ADAPTERS, VALID_ADAPTERS, find_next_task, list_runs, run_task
 
 
 def _require_approved_plan(project_root: Path) -> None:
@@ -43,6 +44,25 @@ def _ensure_safe_permission_mode(permission_mode: str) -> str:
         return "acceptEdits"
     console.print("  [dim]Proceeding with original mode. The run may stall.[/dim]")
     return permission_mode
+
+
+def _require_prompt_review(project_root: Path, task_id: str, non_interactive: bool) -> None:
+    """Enforce safety.prompt_review_required: show the prompt path and confirm before running."""
+    entries = list_generated_prompts(project_root)
+    prompt_path = next((path for _pid, tid, path in entries if tid == task_id), None)
+    if prompt_path is not None:
+        console.print(f"  [dim]Prompt:[/dim] {prompt_path}")
+        console.print()
+    if non_interactive:
+        c.error(
+            "safety.prompt_review_required is enabled, but this is a non-interactive session "
+            "so the prompt cannot be reviewed. Run from an interactive terminal, or set "
+            "safety.prompt_review_required: false in .scopewrite/config.yml."
+        )
+        raise typer.Exit(1)
+    if not typer.confirm("Run this prompt?", default=False):
+        c.muted("Run cancelled.")
+        raise typer.Exit(0)
 
 
 def cmd_run_task(
@@ -90,6 +110,11 @@ def cmd_run_task(
         )
     console.print()
 
+    # Prompt review gate — skipped for synthetic adapters (fake/manual), which
+    # never launch a real agent.
+    if cfg.safety.prompt_review_required and adapter not in SYNTHETIC_ADAPTERS:
+        _require_prompt_review(project_root, task_id, non_interactive)
+
     try:
         exit_code = run_task(
             project_root,
@@ -101,6 +126,10 @@ def cmd_run_task(
             model=cfg.agent.run_claude_model or None,
             timeout_seconds=cfg.agent.run_timeout_seconds,
             transcript_max_bytes=cfg.agent.transcript_max_bytes,
+            bridge_enabled=cfg.agent.approval_bridge_enabled,
+            approval_prompt_timeout_seconds=cfg.agent.approval_prompt_timeout_seconds,
+            approval_unknown_prompt_policy=cfg.agent.approval_unknown_prompt_policy,
+            approval_default_response=cfg.agent.approval_default_response,
             non_interactive=non_interactive,
             allow_dirty=allow_dirty,
             require_task_approval=cfg.safety.require_task_approval,

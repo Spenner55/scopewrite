@@ -36,10 +36,12 @@ class GitStatusSummary:
     def local_state_files(self) -> list[str]:
         """Return any files that match known ScopeWrite local-state paths."""
         all_files = self.staged + self.unstaged + self.untracked
-        return [
-            f for f in all_files
-            if any(f == pat or f.startswith(pat) for pat in _LOCAL_STATE_GLOBS)
-        ]
+        return [f for f in all_files if is_local_state_path(f)]
+
+
+def is_local_state_path(path: str) -> bool:
+    """True when path is ScopeWrite local state that should not be committed by default."""
+    return any(path == pat or path.startswith(pat) for pat in _LOCAL_STATE_GLOBS)
 
 
 def git_status_detailed(project_root: Path) -> GitStatusSummary:
@@ -525,9 +527,35 @@ def _extract_sha(commit_output: str) -> str:
     return ""
 
 
-def commit_task(project_root: Path, task_id: str, message: str) -> str:
-    """Commit changes for a task, record in DB. Returns short SHA."""
-    sha = git_commit(project_root, message)
+def git_commit_paths(project_root: Path, paths: list[str], message: str) -> str:
+    """Stage and commit only the given paths. Returns the short SHA."""
+    git_stage_paths(project_root, paths)
+    result = subprocess.run(
+        ["git", "commit", "-m", message, "--", *paths],
+        cwd=str(project_root),
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode != 0:
+        raise RuntimeError(f"git commit failed:\n{result.stderr}")
+    return _extract_sha(result.stdout)
+
+
+def commit_task(
+    project_root: Path,
+    task_id: str,
+    message: str,
+    paths: Optional[list[str]] = None,
+) -> str:
+    """Commit changes for a task, record in DB. Returns short SHA.
+
+    When paths is given, only those paths are staged and committed; otherwise
+    all changes are staged (legacy behavior).
+    """
+    if paths is None:
+        sha = git_commit(project_root, message)
+    else:
+        sha = git_commit_paths(project_root, paths, message)
     _record_commit(project_root, task_id, message, sha)
     return sha
 

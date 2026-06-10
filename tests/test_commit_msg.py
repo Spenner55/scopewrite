@@ -14,13 +14,19 @@ from scopewrite.commit_msg import (
     load_commit_msg,
 )
 from scopewrite.commands.commit_msg import cmd_commit_msg
-from scopewrite.config import AgentConfig, ScopeWriteConfig
+from scopewrite.config import AgentConfig, SafetyConfig, ScopeWriteConfig
 from scopewrite.db.schema import init_db
 from scopewrite.planner import PlanPhase, PlanTask, save_plan
 from scopewrite.state import STATE_DIR
 
-_DEFAULT_CFG = ScopeWriteConfig(agent=AgentConfig(commit_generator="default"))
-_OLLAMA_CFG = ScopeWriteConfig(agent=AgentConfig(commit_generator="ollama"))
+# Audit gate off — gate behavior is covered in test_safety_flags.py.
+_NO_AUDIT_GATE = SafetyConfig(audit_before_commit_required=False)
+_DEFAULT_CFG = ScopeWriteConfig(
+    agent=AgentConfig(commit_generator="default"), safety=_NO_AUDIT_GATE
+)
+_OLLAMA_CFG = ScopeWriteConfig(
+    agent=AgentConfig(commit_generator="ollama"), safety=_NO_AUDIT_GATE
+)
 
 
 def _setup_project(tmp_path: Path) -> Path:
