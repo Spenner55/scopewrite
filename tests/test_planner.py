@@ -10,7 +10,6 @@ from scopewrite.db.schema import connect, init_db
 from scopewrite.planner import (
     PlanPhase,
     PlanTask,
-    _build_phases,
     approve_plan,
     is_plan_approved,
     load_approved_blueprints,

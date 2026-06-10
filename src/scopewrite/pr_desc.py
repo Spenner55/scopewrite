@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
-from scopewrite.audit import load_latest_audit
+from scopewrite.audit import AuditResult, load_latest_audit
 from scopewrite.commit_msg import load_commit_msg
 from scopewrite.ledger import record as _ledger_record
 from scopewrite.state import STATE_DIR
@@ -76,7 +76,7 @@ def load_pr_desc(project_root: Path, task_id: str) -> Optional[str]:
 def _render_pr_desc(
     task_id: str,
     task: Optional[TaskFile],
-    audit: object,
+    audit: Optional[AuditResult],
     commit_message: Optional[str],
 ) -> str:
     lines: list[str] = []

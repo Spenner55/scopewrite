@@ -6,7 +6,7 @@ import json
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Literal, Optional
+from typing import Any, Literal, Optional
 
 from scopewrite.auditor import get_last_transcript
 from scopewrite.change_detector import ChangeDetectorResult, detect_changes
@@ -43,7 +43,7 @@ class AuditResult:
     json_artifact_path: str = ""
     md_artifact_path: str = ""
 
-    def to_dict(self) -> dict:
+    def to_dict(self) -> dict[str, Any]:
         return asdict(self)
 
 
@@ -138,7 +138,7 @@ def load_latest_audit(project_root: Path, task_id: str) -> Optional[AuditResult]
 
 def _compute_verdict(
     changes: ChangeDetectorResult,
-    validation: Optional[dict],
+    validation: Optional[dict[str, Any]],
     has_transcript: bool,
 ) -> AuditVerdict:
     if changes.has_forbidden_violations:

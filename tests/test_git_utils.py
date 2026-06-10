@@ -9,7 +9,6 @@ import pytest
 
 from scopewrite.db.schema import init_db
 from scopewrite.git_utils import (
-    GitStatusSummary,
     _call_ollama,
     _extract_sha,
     _record_commit,

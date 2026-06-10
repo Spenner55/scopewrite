@@ -493,13 +493,14 @@ def git_commit_paths_if_changed(project_root: Path, paths: list[str], message: s
     """Stage and commit only the supplied pathspecs when they have staged changes."""
     git_stage_paths(project_root, paths)
 
-    result = subprocess.run(
+    diff_result = subprocess.run(
         ["git", "diff", "--cached", "--quiet", "--", *paths],
         cwd=str(project_root),
+        capture_output=True,
     )
-    if result.returncode == 0:
+    if diff_result.returncode == 0:
         return None
-    if result.returncode not in (0, 1):
+    if diff_result.returncode not in (0, 1):
         raise RuntimeError("git diff failed while checking staged paths.")
 
     result = subprocess.run(

@@ -421,19 +421,22 @@ sw validate run --help
 
 ## Development
 
-Install in editable mode, then run tests:
+**Hatch is the canonical dev entry point.** It manages an isolated environment
+with the pinned test, lint, and type-check tooling, so these commands behave the
+same on every machine and in CI. All three must exit 0 before a change lands:
+
+```bash
+hatch run lint        # ruff check src/ tests/
+hatch run typecheck   # mypy src/ (strict)
+hatch run test        # pytest
+```
+
+If you prefer a manually managed environment, install in editable mode and run
+the equivalents directly (you are responsible for installing `ruff` and `mypy`):
 
 ```bash
 python3 -m pip install -e .
 python3 -m pytest
-```
-
-With Hatch:
-
-```bash
-hatch run test
-hatch run lint
-hatch run typecheck
 ```
 
 The package entry point is defined in `pyproject.toml`:

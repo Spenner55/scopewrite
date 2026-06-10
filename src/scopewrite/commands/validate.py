@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Optional
 
 import typer
@@ -65,7 +66,7 @@ def cmd_validate_run(task_id: Optional[str], cmd: Optional[str]) -> None:
 
 
 def _resolve_validation_commands(
-    project_root,
+    project_root: Path,
     *,
     task_id: Optional[str],
     explicit_cmd: Optional[str],

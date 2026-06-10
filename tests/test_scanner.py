@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-import pytest
 
 from scopewrite.scanner import (
     ScanResult,
@@ -46,7 +45,17 @@ def test_git_root_in_parent(tmp_path):
     assert result.git_root == tmp_path
 
 
-def test_git_root_none(tmp_path):
+def test_git_root_none(tmp_path, monkeypatch):
+    # Isolate from any ambient .git in ancestor dirs (e.g. a stray /tmp/.git on
+    # dev machines), which would otherwise make the upward walk succeed.
+    real_exists = Path.exists
+
+    def fake_exists(self):
+        if self.name == ".git" and not str(self).startswith(str(tmp_path)):
+            return False
+        return real_exists(self)
+
+    monkeypatch.setattr(Path, "exists", fake_exists)
     result = scan_repo(tmp_path)
     assert result.git_root is None
 

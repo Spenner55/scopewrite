@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING, Any, Optional
 
 import yaml
 
@@ -35,7 +35,7 @@ class TaskFile:
     status: str = "planned"
     approved: bool = False
 
-    def to_dict(self) -> dict:
+    def to_dict(self) -> dict[str, Any]:
         return {
             "id": self.id,
             "phase_id": self.phase_id,
@@ -148,7 +148,7 @@ def create_tasks_from_plan(
     return created, skipped
 
 
-def _task_from_dict(raw: dict) -> TaskFile:
+def _task_from_dict(raw: dict[str, Any]) -> TaskFile:
     return TaskFile(
         id=raw.get("id", ""),
         phase_id=raw.get("phase_id", ""),

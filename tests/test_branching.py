@@ -29,6 +29,7 @@ from scopewrite.planner import PlanPhase, PlanTask, save_plan
 from scopewrite.prompt_gen import save_task_prompt
 from scopewrite.runner import list_runs, run_task
 from scopewrite.state import STATE_DIR
+from scopewrite.tasks import TaskFile, save_task
 
 
 def _git(repo: Path, *args: str) -> subprocess.CompletedProcess:
@@ -510,6 +511,14 @@ class TestRunTaskBranching:
         _setup_project(tmp_path)
         save_task_prompt(tmp_path, "p1", "p1-t1", "# Task\nDo the thing.")
         save_task_prompt(tmp_path, "p1", "p1-t2", "# Task\nDo the thing.")
+        save_task(
+            tmp_path,
+            TaskFile(id="p1-t1", phase_id="p1", title="Set up auth", approved=True),
+        )
+        save_task(
+            tmp_path,
+            TaskFile(id="p1-t2", phase_id="p1", title="Add sessions", approved=True),
+        )
         return tmp_path
 
     def test_first_task_creates_phase_branch(self, tmp_path, capsys):

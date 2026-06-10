@@ -274,7 +274,7 @@ def _stdout_reader(proc: subprocess.Popen[bytes], chunk_queue: queue.Queue[bytes
         chunk_queue.put(None)
 
 
-def _terminate_process(proc: subprocess.Popen) -> None:
+def _terminate_process(proc: subprocess.Popen[bytes]) -> None:
     """Gracefully terminate then kill a subprocess."""
     try:
         proc.terminate()
@@ -317,7 +317,7 @@ def _run_approval_callback(
         )
 
     if exc_holder:
-        raise exc_holder[0]  # type: ignore[misc]
+        raise exc_holder[0]
 
     return result[0] if result else (default_response == "approve")
 

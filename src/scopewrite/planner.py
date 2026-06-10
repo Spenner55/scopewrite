@@ -6,7 +6,7 @@ import re
 import sqlite3
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Iterator, Optional
+from typing import TYPE_CHECKING, Any, Iterator, Optional
 
 import yaml
 
@@ -369,7 +369,7 @@ def _validate_id(value: object, context: str) -> str:
     return value
 
 
-def _require_str(mapping: dict, key: str, context: str) -> str:
+def _require_str(mapping: dict[str, Any], key: str, context: str) -> str:
     if key not in mapping:
         raise ValueError(f"{context}: missing required field '{key}'.")
     val = mapping[key]
@@ -498,7 +498,7 @@ def _save_to_db(project_root: Path, phases: list[PlanPhase]) -> None:
             if row["branch_name"]
         }
         scoped_clause = ""
-        scoped_params: tuple = ()
+        scoped_params: tuple[Any, ...] = ()
         if scoped_ids:
             placeholders = ", ".join("?" for _ in scoped_ids)
             scoped_clause = f" AND phase_id NOT IN ({placeholders})"

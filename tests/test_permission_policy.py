@@ -10,7 +10,6 @@ import pytest
 from scopewrite.db.schema import init_db
 from scopewrite.permission_policy import (
     CommandBlockedError,
-    PolicyDecision,
     check_command,
 )
 from scopewrite.planner import PlanPhase, PlanTask, save_plan

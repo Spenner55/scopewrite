@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any, Callable, Literal, Optional, Protocol, runtime_checkable
 
 from scopewrite.agent_process import (
+    ApprovalPromptDetector,
     ApprovalRequest,
     ApprovalTimeoutError,
     ClaudeApprovalDetector,
@@ -498,6 +499,7 @@ def run_task(
     transcript_lines: list[str] = []
 
     if bridge_enabled:
+        detectors: list[ApprovalPromptDetector]
         if adapter_name == "claude-code":
             detectors = [ClaudeApprovalDetector()]
         elif adapter_name == "codex":

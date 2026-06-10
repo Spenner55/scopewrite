@@ -13,7 +13,11 @@ without a live Ollama instance or a real terminal.
 from __future__ import annotations
 
 import time
-from typing import Optional
+from typing import TYPE_CHECKING, Optional
+
+if TYPE_CHECKING:
+    from rich.console import Console, RenderableType
+    from rich.live import Live
 
 # Generation phases, in the order they typically occur.
 PHASE_CONNECTING = "connecting"
@@ -55,7 +59,7 @@ class OllamaStatusDisplay:
         model: str,
         host: str,
         context_size: int = 32768,
-        console: Optional["object"] = None,
+        console: Optional["Console"] = None,
     ) -> None:
         from rich.console import Console
         from rich.spinner import Spinner
@@ -63,7 +67,7 @@ class OllamaStatusDisplay:
         self.model = model
         self.host = host
         self.context_size = max(context_size, 1)
-        self.console = console or Console(stderr=True)
+        self.console: "Console" = console or Console(stderr=True)
 
         self.phase = PHASE_CONNECTING
         self.token_count = 0
@@ -73,7 +77,7 @@ class OllamaStatusDisplay:
         self.first_token_time: Optional[float] = None
 
         self._spinner = Spinner("dots")
-        self._live = None
+        self._live: Optional["Live"] = None
 
     # -- lifecycle ---------------------------------------------------------
 
@@ -89,11 +93,10 @@ class OllamaStatusDisplay:
         self._live.start()
         return self
 
-    def __exit__(self, *exc: object) -> bool:
+    def __exit__(self, *exc: object) -> None:
         if self._live is not None:
             self._live.stop()
             self._live = None
-        return False
 
     def _refresh(self) -> None:
         if self._live is not None:
@@ -142,7 +145,7 @@ class OllamaStatusDisplay:
 
     # -- rendering ---------------------------------------------------------
 
-    def render(self) -> "object":
+    def render(self) -> "RenderableType":
         from rich.console import Group
         from rich.panel import Panel
         from rich.progress_bar import ProgressBar

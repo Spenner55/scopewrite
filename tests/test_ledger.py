@@ -6,7 +6,6 @@ import json
 from pathlib import Path
 from unittest.mock import patch
 
-import pytest
 
 from scopewrite.ledger import history_path, load_history, record
 from scopewrite.state import STATE_DIR
@@ -68,9 +67,9 @@ class TestRecord:
         record(tmp_path, "event_one", task_id="p1-t1")
         record(tmp_path, "event_two", task_id="p1-t1")
         record(tmp_path, "event_three", task_id="p1-t2")
-        lines = [l for l in history_path(tmp_path).read_text().splitlines() if l.strip()]
+        lines = [ln for ln in history_path(tmp_path).read_text().splitlines() if ln.strip()]
         assert len(lines) == 3
-        events = [json.loads(l)["event"] for l in lines]
+        events = [json.loads(ln)["event"] for ln in lines]
         assert events == ["event_one", "event_two", "event_three"]
 
     def test_does_not_raise_on_io_error(self, tmp_path):

@@ -59,7 +59,7 @@ def cmd_task_create(task_id: Optional[str] = None, plan: Optional[str] = None) -
             )
             raise typer.Exit(1)
 
-        phases = load_plan(project_root)
+        phases = load_plan(project_root) or []
         if not phases:
             c.error("Plan is empty. Run 'sw plan generate' first.")
             raise typer.Exit(1)

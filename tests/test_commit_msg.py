@@ -9,7 +9,6 @@ import pytest
 import typer
 
 from scopewrite.commit_msg import (
-    CommitMsgResult,
     commit_messages_dir,
     generate_and_save_commit_msg,
     load_commit_msg,
@@ -104,7 +103,8 @@ class TestGenerateAndSaveCommitMsg:
 
     def test_overwrites_prior_artifact(self, tmp_path):
         _setup_project(tmp_path)
-        first = generate_and_save_commit_msg(tmp_path, "p1-t1", use_ollama=False)
+        # Create a prior artifact that the second call should overwrite.
+        generate_and_save_commit_msg(tmp_path, "p1-t1", use_ollama=False)
         with patch(
             "scopewrite.commit_msg.generate_commit_message",
             return_value="feat(p1-t1): updated message",

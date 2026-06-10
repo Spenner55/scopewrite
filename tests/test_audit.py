@@ -5,15 +5,12 @@ from __future__ import annotations
 import json
 import subprocess
 from pathlib import Path
-from typing import Optional
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import pytest
 
 from scopewrite.audit import (
-    AuditResult,
     _compute_verdict,
-    audits_dir,
     load_latest_audit,
     run_audit,
 )

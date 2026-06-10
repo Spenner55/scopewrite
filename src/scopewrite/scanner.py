@@ -6,7 +6,7 @@ import json
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 
 import yaml
 
@@ -25,7 +25,7 @@ class ScanResult:
     stack_guess: Optional[str] = None
     detected_files: list[str] = field(default_factory=list)
 
-    def to_dict(self) -> dict:
+    def to_dict(self) -> dict[str, Any]:
         return {
             "git_root": str(self.git_root) if self.git_root else None,
             "languages": self.languages,
@@ -145,22 +145,7 @@ def _scan_node(root: Path, result: ScanResult) -> None:
     _add_node_validation_cmds(scripts, pm, result)
 
 
-def _detect_node_frameworks(all_deps: dict, result: ScanResult) -> None:
-    framework_map = {
-        "react": "React",
-        "next": "Next.js",
-        "vue": "Vue",
-        "nuxt": "Nuxt",
-        "svelte": "@sveltejs/kit",
-        "express": "Express",
-        "fastify": "Fastify",
-        "koa": "Koa",
-        "hapi": "@hapi/hapi",
-        "nestjs": "@nestjs/core",
-        "prisma": "Prisma",
-        "drizzle-orm": "Drizzle",
-        "vite": "Vite",
-    }
+def _detect_node_frameworks(all_deps: dict[str, str], result: ScanResult) -> None:
     dep_to_framework = {
         "react": "React",
         "next": "Next.js",
@@ -181,7 +166,7 @@ def _detect_node_frameworks(all_deps: dict, result: ScanResult) -> None:
             result.frameworks.append(framework)
 
 
-def _add_node_validation_cmds(scripts: dict, pm: str, result: ScanResult) -> None:
+def _add_node_validation_cmds(scripts: dict[str, str], pm: str, result: ScanResult) -> None:
     run = f"{pm} run" if pm != "npm" else "npm run"
     test_cmd = "npm test" if pm == "npm" else f"{pm} test"
 
@@ -257,7 +242,7 @@ def _parse_pyproject(root: Path, result: ScanResult) -> None:
         _add_python_defaults(result)
 
 
-def _has_dep(data: dict, name: str) -> bool:
+def _has_dep(data: dict[str, Any], name: str) -> bool:
     deps = data.get("project", {}).get("dependencies", [])
     if isinstance(deps, list):
         return any(name.lower() in d.lower() for d in deps)

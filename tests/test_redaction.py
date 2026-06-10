@@ -12,12 +12,12 @@ from scopewrite.planner import PlanPhase, PlanTask, save_plan
 from scopewrite.prompt_gen import save_task_prompt
 from scopewrite.redaction import (
     REDACTION_MARKER,
-    TRANSCRIPT_TRUNCATION_MARKER,
     redact,
     truncate_transcript,
 )
 from scopewrite.runner import run_task, transcripts_dir
 from scopewrite.state import STATE_DIR
+from scopewrite.tasks import TaskFile, save_task
 from scopewrite.validator import validate_task, get_last_validation
 
 
@@ -183,6 +183,10 @@ def _setup_project(tmp_path: Path) -> Path:
     ]
     save_plan(tmp_path, phases)
     save_task_prompt(tmp_path, "p1", "p1-t1", "# Task: Setup\nDo the thing.")
+    save_task(
+        tmp_path,
+        TaskFile(id="p1-t1", phase_id="p1", title="Setup", approved=True),
+    )
     return tmp_path
 
 
