@@ -329,4 +329,39 @@ A second issue: the timed-out callback thread is a daemon still blocked on `inpu
 | 5 | 3.1, 3.2, 3.8 | Biggest workflow wins |
 | 6 | 3.3–3.7 | Expansion features |
 
+## Implementation checklist in order
+**Phase 1**
+- [x] 1.1 Green baseline (green test suite + lint)
+- [x] 1.2 CI (GitHub Actions matrix on 3.11/3.12)
+
+**Phase 2**
+- [ ] 1.3 Enforce declared safety flags (audit_before_commit_required, prompt_review_required, auto_commit/auto_push, approval_unknown_prompt_policy)
+- [ ] 2.1 Path-scoped commits (honor allowed_files/forbidden_files; never stage state.db by default)
+- [ ] 2.2 Use permission policy in approval bridge (replace _classify_risk with check_command)
+
+**Phase 3**
+- [ ] 1.4 Fix Codex run adapter (align with `codex exec`, thread model/permission mode)
+- [ ] 1.5 Remove dead/incorrect code paths (_process_chunks, git diff exit-code, _ensure_safe_permission_mode, approval duplication)
+- [ ] 1.6 Fix stderr deadlock risk in blueprint streaming
+- [ ] 1.7 Make approval-timeout semantics consistent
+- [ ] 2.3 Close redaction coverage gaps (diffs, ledger, prompts)
+- [ ] 2.4 SQLite robustness (WAL, busy_timeout, indexes, stale-run recovery, sw doctor)
+
+**Phase 4**
+- [ ] 2.5 Single-instance lock per project (fcntl.flock on run.lock)
+- [ ] 2.6 Validate config values at load time (field_validators on AgentConfig)
+- [ ] 2.7 Make hardcoded timeouts configurable (codex_timeout_seconds, ollama_timeout_seconds)
+
+**Phase 5**
+- [ ] 3.1 `sw run retry` with failure feedback loop
+- [ ] 3.2 Preset-aware validation (`sw validate auto`)
+- [ ] 3.8 Pipeline command (`sw flow <task-id>`)
+
+**Phase 6**
+- [ ] 3.3 Guarded push + PR flow (`sw push`, `sw pr create`)
+- [ ] 3.4 Token/cost usage tracking
+- [ ] 3.5 Transcript and artifact viewers (`sw run show`, `sw audit list`, `sw diff show`)
+- [ ] 3.6 `sw config` command (show, get, set)
+- [ ] 3.7 Structured permission handling via MCP permission server
+
 Each numbered item is sized to be a single focused PR; none should require touching more than ~3 source files plus tests, except 3.7 (the MCP permission server), which is the largest piece of new code in this plan.
