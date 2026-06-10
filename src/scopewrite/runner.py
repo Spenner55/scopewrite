@@ -160,9 +160,6 @@ def _process_chunks(
         buf += chunk
     # Process all accumulated text line by line
     lines = buf.splitlines(keepends=True)
-    # Handle trailing partial line (no newline at end)
-    if buf and not buf.endswith("\n"):
-        lines = buf.splitlines(keepends=True)
 
     for line in lines:
         stripped = line.strip()

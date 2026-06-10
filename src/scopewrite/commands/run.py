@@ -28,7 +28,7 @@ def _require_approved_plan(project_root: Path) -> None:
     raise typer.Exit(1)
 
 
-_HEADLESS_SAFE_MODES = {"acceptEdits", "auto", "bypassPermissions"}
+_HEADLESS_SAFE_MODES = {"acceptEdits", "bypassPermissions"}
 
 
 def _ensure_safe_permission_mode(permission_mode: str) -> str:

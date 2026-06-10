@@ -125,6 +125,19 @@ class TestGitCommitPathsIfChanged:
             ["git", "commit", "-m", "Plan added", "--", ".scopewrite/plan.yml"],
         ]
 
+    def test_raises_on_git_diff_error(self, tmp_path):
+        responses = [
+            _mock_run(returncode=0),
+            _mock_run(returncode=2),
+        ]
+
+        def fake_run(command, **kwargs):
+            return responses.pop(0)
+
+        with patch("subprocess.run", side_effect=fake_run):
+            with pytest.raises(RuntimeError, match="git diff failed"):
+                git_commit_paths_if_changed(tmp_path, ["some/file.py"], "msg")
+
 
 class TestDefaultCommitMessage:
     def test_formats_correctly(self):
