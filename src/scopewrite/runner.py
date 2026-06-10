@@ -132,22 +132,43 @@ def _summarize_tool_input(input_dict: dict[str, Any]) -> str:
     return ", ".join(parts) + suffix
 
 
-def _console_approval_prompt(req: ApprovalRequest) -> bool:
-    """Display an approval prompt to the user and return True if approved."""
-    sys.stdout.write("\nAgent requests permission to run a command.\n\n")
-    sys.stdout.write(f"Agent: {req.agent}\n")
-    if req.policy_reason:
-        sys.stdout.write(f"Policy: {req.policy_reason}\n")
-    else:
-        sys.stdout.write(f"Risk: {req.risk}\n")
-    if req.cwd:
-        sys.stdout.write(f"Working directory: {req.cwd}\n")
-    if req.command:
-        sys.stdout.write(f"\nCommand:\n  {req.command}\n")
-    sys.stdout.write("\n")
-    sys.stdout.flush()
-    answer = input("Approve? [y/N] ").strip().lower()
-    return answer in ("y", "yes")
+def _make_console_approval_prompt(
+    timeout_seconds: int,
+) -> Callable[[ApprovalRequest], bool]:
+    """Return a console approval callback that exits cleanly on timeout.
+
+    Uses select.select instead of blocking input() so the callback thread does
+    not linger on stdin after the timeout fires, preventing stdin theft by a
+    stale thread when a later interactive prompt (e.g. commit confirmation) runs.
+    """
+    import select as _select
+
+    def _prompt(req: ApprovalRequest) -> bool:
+        sys.stdout.write("\nAgent requests permission to run a command.\n\n")
+        sys.stdout.write(f"Agent: {req.agent}\n")
+        if req.policy_reason:
+            sys.stdout.write(f"Policy: {req.policy_reason}\n")
+        else:
+            sys.stdout.write(f"Risk: {req.risk}\n")
+        if req.cwd:
+            sys.stdout.write(f"Working directory: {req.cwd}\n")
+        if req.command:
+            sys.stdout.write(f"\nCommand:\n  {req.command}\n")
+        sys.stdout.write("\n")
+        sys.stdout.flush()
+        sys.stdout.write("Approve? [y/N] ")
+        sys.stdout.flush()
+        ready, _, _ = _select.select([sys.stdin], [], [], float(timeout_seconds))
+        if not ready:
+            sys.stdout.write("\n")
+            sys.stdout.flush()
+            raise ApprovalTimeoutError(
+                f"No response within {timeout_seconds}s."
+            )
+        answer = sys.stdin.readline().strip().lower()
+        return answer in ("y", "yes")
+
+    return _prompt
 
 
 def _process_chunks(
@@ -542,7 +563,7 @@ def run_task(
             detectors = [CodexApprovalDetector()]
         else:
             detectors = []
-        cb = approval_callback or _console_approval_prompt
+        cb = approval_callback or _make_console_approval_prompt(approval_prompt_timeout_seconds)
 
         try:
             exit_code, chunks = run_agent_process(

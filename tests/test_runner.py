@@ -15,7 +15,7 @@ from scopewrite.runner import (
     VALID_PERMISSION_MODES,
     ClaudeCodeAdapter,
     CodexAdapter,
-    _console_approval_prompt,
+    _make_console_approval_prompt,
     _get_adapter,
     _record_run_finish,
     _record_run_start,
@@ -761,10 +761,12 @@ class TestRunTaskApprovalBridge:
 
 
 # ---------------------------------------------------------------------------
-# _console_approval_prompt tests
+# _make_console_approval_prompt tests
 # ---------------------------------------------------------------------------
 
 class TestConsoleApprovalPrompt:
+    """Tests for the select-based console approval prompt factory."""
+
     def _req(self, **kwargs) -> ApprovalRequest:
         defaults = dict(
             agent="claude-code",
@@ -778,47 +780,77 @@ class TestConsoleApprovalPrompt:
         defaults.update(kwargs)
         return ApprovalRequest(**defaults)
 
-    def test_yes_returns_true(self, capsys, monkeypatch):
-        monkeypatch.setattr("builtins.input", lambda _: "y")
-        assert _console_approval_prompt(self._req()) is True
+    def _make_prompt(self, answer: str, timeout: int = 5):
+        """Return a prompt function pre-wired with a mocked select and stdin readline."""
+        import io
+        fake_stdin = io.StringIO(answer + "\n")
+        return _make_console_approval_prompt(timeout), fake_stdin
 
-    def test_no_returns_false(self, capsys, monkeypatch):
-        monkeypatch.setattr("builtins.input", lambda _: "n")
-        assert _console_approval_prompt(self._req()) is False
+    def test_yes_returns_true(self, monkeypatch):
+        import io
+        monkeypatch.setattr("select.select", lambda r, w, x, t: (r, [], []))
+        monkeypatch.setattr("sys.stdin", io.StringIO("y\n"))
+        prompt = _make_console_approval_prompt(5)
+        assert prompt(self._req()) is True
 
-    def test_empty_returns_false(self, capsys, monkeypatch):
-        monkeypatch.setattr("builtins.input", lambda _: "")
-        assert _console_approval_prompt(self._req()) is False
+    def test_no_returns_false(self, monkeypatch):
+        import io
+        monkeypatch.setattr("select.select", lambda r, w, x, t: (r, [], []))
+        monkeypatch.setattr("sys.stdin", io.StringIO("n\n"))
+        prompt = _make_console_approval_prompt(5)
+        assert prompt(self._req()) is False
+
+    def test_empty_returns_false(self, monkeypatch):
+        import io
+        monkeypatch.setattr("select.select", lambda r, w, x, t: (r, [], []))
+        monkeypatch.setattr("sys.stdin", io.StringIO("\n"))
+        prompt = _make_console_approval_prompt(5)
+        assert prompt(self._req()) is False
 
     def test_output_includes_agent_and_risk(self, capsys, monkeypatch):
-        monkeypatch.setattr("builtins.input", lambda _: "n")
-        _console_approval_prompt(self._req())
+        import io
+        monkeypatch.setattr("select.select", lambda r, w, x, t: (r, [], []))
+        monkeypatch.setattr("sys.stdin", io.StringIO("n\n"))
+        prompt = _make_console_approval_prompt(5)
+        prompt(self._req())
         out = capsys.readouterr().out
         assert "claude-code" in out
         assert "elevated" in out
 
     def test_output_shows_policy_reason_instead_of_risk(self, capsys, monkeypatch):
-        monkeypatch.setattr("builtins.input", lambda _: "n")
-        _console_approval_prompt(self._req(policy_reason="npm package install"))
+        import io
+        monkeypatch.setattr("select.select", lambda r, w, x, t: (r, [], []))
+        monkeypatch.setattr("sys.stdin", io.StringIO("n\n"))
+        prompt = _make_console_approval_prompt(5)
+        prompt(self._req(policy_reason="npm package install"))
         out = capsys.readouterr().out
         assert "npm package install" in out
         assert "elevated" not in out
 
     def test_output_includes_command(self, capsys, monkeypatch):
-        monkeypatch.setattr("builtins.input", lambda _: "n")
-        _console_approval_prompt(self._req(command="pip install requests"))
+        import io
+        monkeypatch.setattr("select.select", lambda r, w, x, t: (r, [], []))
+        monkeypatch.setattr("sys.stdin", io.StringIO("n\n"))
+        prompt = _make_console_approval_prompt(5)
+        prompt(self._req(command="pip install requests"))
         out = capsys.readouterr().out
         assert "pip install requests" in out
 
     def test_output_includes_cwd_when_set(self, capsys, monkeypatch):
-        monkeypatch.setattr("builtins.input", lambda _: "n")
-        _console_approval_prompt(self._req(cwd="/some/path"))
+        import io
+        monkeypatch.setattr("select.select", lambda r, w, x, t: (r, [], []))
+        monkeypatch.setattr("sys.stdin", io.StringIO("n\n"))
+        prompt = _make_console_approval_prompt(5)
+        prompt(self._req(cwd="/some/path"))
         out = capsys.readouterr().out
         assert "/some/path" in out
 
     def test_no_cwd_in_output_when_none(self, capsys, monkeypatch):
-        monkeypatch.setattr("builtins.input", lambda _: "n")
-        _console_approval_prompt(self._req(cwd=None))
+        import io
+        monkeypatch.setattr("select.select", lambda r, w, x, t: (r, [], []))
+        monkeypatch.setattr("sys.stdin", io.StringIO("n\n"))
+        prompt = _make_console_approval_prompt(5)
+        prompt(self._req(cwd=None))
         out = capsys.readouterr().out
         assert "Working directory" not in out
 

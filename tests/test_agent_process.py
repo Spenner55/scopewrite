@@ -820,3 +820,125 @@ for i in range(4):
         )
         assert code == 0
         assert "tick 3" in "".join(chunks)
+
+
+# ---------------------------------------------------------------------------
+# run_agent_process — approval timeout semantics (1.7)
+# ---------------------------------------------------------------------------
+
+class TestApprovalTimeoutSemantics:
+    """Verify that timeout+deny terminates and timeout+approve continues."""
+
+    def _slow_callback(self, req: ApprovalRequest) -> bool:
+        import time
+        time.sleep(30)
+        return True
+
+    def test_timeout_deny_terminates_process(self, tmp_path: Path):
+        """Timeout with default=deny: process is terminated and ApprovalTimeoutError raised."""
+        cmd = _python_script(
+            r"""
+import sys
+sys.stdout.buffer.write(b"APPROVE? npm install\n")
+sys.stdout.buffer.flush()
+sys.stdin.readline()
+print("should not reach here")
+sys.exit(0)
+"""
+        )
+        with pytest.raises(ApprovalTimeoutError):
+            run_agent_process(
+                cmd,
+                tmp_path,
+                [FakeDetector()],
+                self._slow_callback,
+                bridge_enabled=True,
+                approval_prompt_timeout_seconds=1,
+                approval_default_response="deny",
+            )
+
+    def test_timeout_approve_continues_run(self, tmp_path: Path):
+        """Timeout with default=approve: approve is flushed, run continues, no error raised."""
+        cmd = _python_script(
+            r"""
+import sys
+sys.stdout.buffer.write(b"APPROVE? npm install\n")
+sys.stdout.buffer.flush()
+answer = sys.stdin.readline().strip()
+if answer == "y":
+    print("approved-and-continuing")
+    sys.exit(0)
+else:
+    print("denied")
+    sys.exit(1)
+"""
+        )
+        # Callback that never responds (simulates unattended mode)
+        code, chunks = run_agent_process(
+            cmd,
+            tmp_path,
+            [FakeDetector()],
+            self._slow_callback,
+            bridge_enabled=True,
+            approval_prompt_timeout_seconds=1,
+            approval_default_response="approve",
+        )
+        combined = "".join(chunks)
+        assert code == 0
+        assert "approved-and-continuing" in combined
+        assert "[approval auto-approved after timeout]" in combined
+
+    def test_timeout_approve_does_not_raise(self, tmp_path: Path):
+        """ApprovalTimeoutError must NOT be raised when default=approve."""
+        cmd = _python_script(
+            r"""
+import sys
+sys.stdout.buffer.write(b"APPROVE? npm install\n")
+sys.stdout.buffer.flush()
+answer = sys.stdin.readline().strip()
+sys.exit(0 if answer == "y" else 1)
+"""
+        )
+        # Should complete without raising
+        run_agent_process(
+            cmd,
+            tmp_path,
+            [FakeDetector()],
+            self._slow_callback,
+            bridge_enabled=True,
+            approval_prompt_timeout_seconds=1,
+            approval_default_response="approve",
+        )
+
+    def test_timeout_deny_and_approve_produce_different_outcomes(self, tmp_path: Path):
+        """deny and approve defaults must produce observably different run outcomes."""
+        script = r"""
+import sys
+sys.stdout.buffer.write(b"APPROVE? npm install\n")
+sys.stdout.buffer.flush()
+answer = sys.stdin.readline().strip()
+sys.exit(0 if answer == "y" else 42)
+"""
+        # deny: process exits non-zero, error raised
+        with pytest.raises(ApprovalTimeoutError):
+            run_agent_process(
+                _python_script(script),
+                tmp_path,
+                [FakeDetector()],
+                self._slow_callback,
+                bridge_enabled=True,
+                approval_prompt_timeout_seconds=1,
+                approval_default_response="deny",
+            )
+
+        # approve: process exits 0, no error
+        code, _ = run_agent_process(
+            _python_script(script),
+            tmp_path,
+            [FakeDetector()],
+            self._slow_callback,
+            bridge_enabled=True,
+            approval_prompt_timeout_seconds=1,
+            approval_default_response="approve",
+        )
+        assert code == 0

@@ -53,6 +53,9 @@ class AgentConfig(BaseModel):
     approval_bridge_enabled: bool = True
     approval_prompt_timeout_seconds: int = 300
     approval_unknown_prompt_policy: Literal["fail", "wait"] = "fail"
+    # WARNING: setting this to "approve" auto-approves any agent command that
+    # times out without a human response.  Only use for unattended demo runs in
+    # a fully sandboxed environment where you accept the risks.
     approval_default_response: Literal["deny", "approve"] = "deny"
 
     @field_validator("approval_prompt_timeout_seconds")
