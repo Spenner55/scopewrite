@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Optional
 
 import typer
@@ -20,6 +21,7 @@ from scopewrite.planner import (
     stream_plan,
 )
 from scopewrite.commands._helpers import require_project_root
+from scopewrite.git_utils import git_commit_paths_if_changed
 from scopewrite.state import STATE_DIR
 
 
@@ -141,4 +143,18 @@ def cmd_plan_approve() -> None:
     phases = load_plan(project_root)
     task_total = sum(len(ph.tasks) for ph in phases) if phases else 0
     c.success(f"Plan approved — {len(phases) if phases else 0} phases, {task_total} tasks ready.")
+    _auto_commit(project_root, "Plan added", [f"{STATE_DIR}/plan.yml"])
     c.muted("Next: sw run next  to start the first task.")
+
+
+def _auto_commit(project_root: Path, message: str, paths: list[str]) -> None:
+    try:
+        sha = git_commit_paths_if_changed(project_root, paths, message)
+    except RuntimeError as exc:
+        c.warn(f"Automatic git commit failed: {exc}")
+        return
+
+    if sha:
+        c.success(f"Committed: {message} [{sha}]")
+    else:
+        c.muted("No git changes to commit.")

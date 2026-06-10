@@ -235,6 +235,19 @@ class TestEnsurePhaseBranchOllama:
             result = ensure_phase_branch(tmp_path, "p1", branch_generator="ollama")
         assert result.success is True
         assert result.branch_name == "feature/p1-auth-foundation"
+        assert "Ollama branch naming failed" in result.error
+
+    def test_falls_back_when_ollama_times_out(self, tmp_path):
+        _init_repo(tmp_path)
+        _setup_project(tmp_path)
+        with patch(
+            "scopewrite.git_utils._call_ollama",
+            side_effect=RuntimeError("Ollama timed out after 300s"),
+        ):
+            result = ensure_phase_branch(tmp_path, "p1", branch_generator="ollama")
+        assert result.success is True
+        assert result.branch_name == "feature/p1-auth-foundation"
+        assert "timed out" in result.error
 
     def test_falls_back_on_invalid_output(self, tmp_path):
         _init_repo(tmp_path)
@@ -520,6 +533,7 @@ class TestRunTaskBranching:
             branch_generator="deterministic",
             ollama_host="http://localhost:11434",
             ollama_model="llama3",
+            ollama_timeout_seconds=300,
         )
         out = capsys.readouterr().out
         assert "Created phase branch: feature/p1-auth-foundation" in out

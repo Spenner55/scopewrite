@@ -53,7 +53,10 @@ def cmd_commit_task(task_id: str, message: Optional[str], yes: bool) -> None:
             try:
                 c.muted("Generating commit message with Ollama...")
                 message = generate_commit_message(
-                    project_root, cfg.agent.ollama_host, cfg.agent.ollama_model
+                    project_root,
+                    cfg.agent.ollama_host,
+                    cfg.agent.ollama_model,
+                    timeout_seconds=cfg.agent.ollama_timeout_seconds,
                 )
             except RuntimeError as exc:
                 c.warn(f"Ollama unavailable — using default message. ({exc})")

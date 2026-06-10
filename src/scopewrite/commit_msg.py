@@ -31,6 +31,7 @@ def generate_and_save_commit_msg(
     task_id: str,
     ollama_host: str = "http://localhost:11434",
     ollama_model: str = "mistral",
+    ollama_timeout_seconds: int = 300,
     use_ollama: bool = True,
 ) -> CommitMsgResult:
     """Generate a commit message and save it to .scopewrite/commit-messages/<task-id>.txt.
@@ -44,7 +45,12 @@ def generate_and_save_commit_msg(
     source = "default"
     if use_ollama:
         try:
-            message = generate_commit_message(project_root, ollama_host, ollama_model)
+            message = generate_commit_message(
+                project_root,
+                ollama_host,
+                ollama_model,
+                timeout_seconds=ollama_timeout_seconds,
+            )
             source = "ollama"
         except RuntimeError:
             message = default_commit_message(task_id, title)

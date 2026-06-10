@@ -28,6 +28,7 @@ def cmd_commit_msg(task_id: str, use_ollama: bool) -> None:
                 task_id,
                 ollama_host=cfg.agent.ollama_host,
                 ollama_model=cfg.agent.ollama_model,
+                ollama_timeout_seconds=cfg.agent.ollama_timeout_seconds,
                 use_ollama=effective_ollama,
             )
     except ValueError as exc:

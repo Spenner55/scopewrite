@@ -403,6 +403,7 @@ def run_task(
     branch_generator: str = "deterministic",
     ollama_host: str = "http://localhost:11434",
     ollama_model: str = "llama3",
+    ollama_timeout_seconds: int = 300,
 ) -> int:
     """Execute a task using the specified agent adapter. Returns exit code."""
     if permission_mode not in VALID_PERMISSION_MODES:
@@ -464,7 +465,11 @@ def run_task(
         branch_generator=branch_generator,
         ollama_host=ollama_host,
         ollama_model=ollama_model,
+        ollama_timeout_seconds=ollama_timeout_seconds,
     )
+    if branch.success and branch.error:
+        sys.stdout.write(f"WARNING: {branch.error}\n\n")
+        sys.stdout.flush()
     if not branch.success:
         raise RuntimeError(
             f"Could not prepare a branch for phase '{phase_id}'.\n"

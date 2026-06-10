@@ -11,6 +11,7 @@ from rich.prompt import Prompt
 
 from scopewrite import console as c
 from scopewrite.console import console
+from scopewrite.git_utils import git_commit_if_changed
 from scopewrite.presets import PRESETS
 from scopewrite.scaffold import create_project
 from scopewrite.templates import available_template_ids
@@ -153,6 +154,7 @@ def cmd_new(
 
     c.rule("Project Created")
     c.success(f"Project ready: {project_dir}")
+    _auto_commit(project_dir, "Initial commit")
     console.print()
     console.print(f"  cd {project_dir.name}")
     console.print("  cat README.md           # setup instructions")
@@ -160,3 +162,16 @@ def cmd_new(
     console.print("  sw templates list       # stack details")
     console.print()
     c.muted("Next step: review blueprints in .scopewrite/blueprints/ once generated.")
+
+
+def _auto_commit(project_dir: Path, message: str) -> None:
+    try:
+        sha = git_commit_if_changed(project_dir, message)
+    except RuntimeError as exc:
+        c.warn(f"Automatic git commit failed: {exc}")
+        return
+
+    if sha:
+        c.success(f"Committed: {message} [{sha}]")
+    else:
+        c.muted("No git changes to commit.")

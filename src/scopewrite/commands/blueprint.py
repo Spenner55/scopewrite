@@ -21,6 +21,7 @@ from scopewrite.commands._helpers import require_project_root
 from scopewrite.config import load_config
 from scopewrite.console import console
 from scopewrite.db.schema import connect
+from scopewrite.git_utils import git_commit_paths_if_changed
 from scopewrite.state import STATE_DIR
 
 
@@ -202,5 +203,19 @@ def cmd_blueprint_approve(name: Optional[str], all_blueprints: bool) -> None:
 
     console.print()
     c.info(f"{approved_count} blueprint(s) approved.")
+    _auto_commit(project_root, "Blueprints added", [f"{STATE_DIR}/blueprints"])
     if approved_count == len(BLUEPRINT_SPECS):
         c.muted("All blueprints approved. Next: sw plan generate")
+
+
+def _auto_commit(project_root: Path, message: str, paths: list[str]) -> None:
+    try:
+        sha = git_commit_paths_if_changed(project_root, paths, message)
+    except RuntimeError as exc:
+        c.warn(f"Automatic git commit failed: {exc}")
+        return
+
+    if sha:
+        c.success(f"Committed: {message} [{sha}]")
+    else:
+        c.muted("No git changes to commit.")

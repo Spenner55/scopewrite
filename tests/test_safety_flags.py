@@ -124,6 +124,22 @@ def test_blueprint_approval_enabled_does_not_auto_approve(tmp_path):
         assert row["approved"] == 0, f"{row['name']} was unexpectedly auto-approved"
 
 
+def test_blueprint_approve_auto_commits_generated_blueprints(tmp_path):
+    _setup_project(tmp_path)
+    bp_dir = tmp_path / STATE_DIR / "blueprints"
+    bp_dir.mkdir(exist_ok=True)
+    (bp_dir / "product.md").write_text("# Product\n", encoding="utf-8")
+
+    with (
+        patch("scopewrite.commands.blueprint.require_project_root", return_value=tmp_path),
+        patch("scopewrite.commands.blueprint.git_commit_paths_if_changed", return_value="abc1234") as mock_commit,
+    ):
+        from scopewrite.commands.blueprint import cmd_blueprint_approve
+        cmd_blueprint_approve("product.md", all_blueprints=False)
+
+    mock_commit.assert_called_once_with(tmp_path, [f"{STATE_DIR}/blueprints"], "Blueprints added")
+
+
 # ---------------------------------------------------------------------------
 # require_task_approval
 # ---------------------------------------------------------------------------
@@ -175,6 +191,21 @@ def test_task_approval_enabled_leaves_plan_unapproved(tmp_path):
         cmd_plan_generate()
 
     assert not is_plan_approved(tmp_path), "Plan should remain unapproved when require_task_approval=True"
+
+
+def test_plan_approve_auto_commits_plan(tmp_path):
+    _setup_project(tmp_path)
+    phases = [PlanPhase(id="p1", title="Foundation", tasks=[PlanTask(id="p1-t1", title="Init DB")])]
+    save_plan(tmp_path, phases)
+
+    with (
+        patch("scopewrite.commands.plan.require_project_root", return_value=tmp_path),
+        patch("scopewrite.commands.plan.git_commit_paths_if_changed", return_value="def5678") as mock_commit,
+    ):
+        from scopewrite.commands.plan import cmd_plan_approve
+        cmd_plan_approve()
+
+    mock_commit.assert_called_once_with(tmp_path, [f"{STATE_DIR}/plan.yml"], "Plan added")
 
 
 # ---------------------------------------------------------------------------

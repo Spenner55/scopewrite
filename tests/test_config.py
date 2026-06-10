@@ -87,6 +87,7 @@ def test_approval_bridge_defaults():
     assert cfg.agent.approval_prompt_timeout_seconds == 300
     assert cfg.agent.approval_unknown_prompt_policy == "fail"
     assert cfg.agent.approval_default_response == "deny"
+    assert cfg.agent.ollama_timeout_seconds == 300
 
 
 def test_approval_bridge_project_override(tmp_path):
@@ -108,3 +109,17 @@ def test_approval_bridge_timeout_zero_invalid():
 def test_approval_bridge_timeout_negative_invalid():
     with pytest.raises(ValidationError):
         AgentConfig(approval_prompt_timeout_seconds=-10)
+
+
+def test_ollama_timeout_project_override(tmp_path):
+    (tmp_path / ".scopewrite").mkdir()
+    (tmp_path / ".scopewrite" / "config.yml").write_text(
+        "agent:\n  ollama_timeout_seconds: 600\n"
+    )
+    cfg = load_config(tmp_path)
+    assert cfg.agent.ollama_timeout_seconds == 600
+
+
+def test_ollama_timeout_zero_invalid():
+    with pytest.raises(ValidationError):
+        AgentConfig(ollama_timeout_seconds=0)

@@ -10,10 +10,13 @@ import pytest
 from scopewrite.db.schema import init_db
 from scopewrite.git_utils import (
     GitStatusSummary,
+    _call_ollama,
     _extract_sha,
     _record_commit,
     commit_task,
     default_commit_message,
+    git_commit_if_changed,
+    git_commit_paths_if_changed,
     get_task_title,
     get_working_tree_changes,
     git_stage_all,
@@ -56,10 +59,100 @@ class TestExtractSha:
         assert _extract_sha("") == ""
 
 
+class TestGitCommitIfChanged:
+    def test_returns_none_when_working_tree_clean(self, tmp_path):
+        with (
+            patch("scopewrite.git_utils.is_working_tree_clean", return_value=True),
+            patch("scopewrite.git_utils.git_commit") as mock_commit,
+        ):
+            assert git_commit_if_changed(tmp_path, "Initial commit") is None
+
+        mock_commit.assert_not_called()
+
+    def test_commits_when_working_tree_dirty(self, tmp_path):
+        with (
+            patch("scopewrite.git_utils.is_working_tree_clean", return_value=False),
+            patch("scopewrite.git_utils.git_commit", return_value="abc1234") as mock_commit,
+        ):
+            assert git_commit_if_changed(tmp_path, "Initial commit") == "abc1234"
+
+        mock_commit.assert_called_once_with(tmp_path, "Initial commit")
+
+
+class TestGitCommitPathsIfChanged:
+    def test_returns_none_when_paths_have_no_staged_changes(self, tmp_path):
+        calls = []
+
+        def fake_run(command, **kwargs):
+            calls.append(command)
+            return _mock_run(returncode=0)
+
+        with patch("subprocess.run", side_effect=fake_run):
+            result = git_commit_paths_if_changed(
+                tmp_path,
+                [".scopewrite/plan.yml"],
+                "Plan added",
+            )
+
+        assert result is None
+        assert calls == [
+            ["git", "add", "-A", "--", ".scopewrite/plan.yml"],
+            ["git", "diff", "--cached", "--quiet", "--", ".scopewrite/plan.yml"],
+        ]
+
+    def test_commits_only_requested_paths(self, tmp_path):
+        calls = []
+        responses = [
+            _mock_run(returncode=0),
+            _mock_run(returncode=1),
+            _mock_run(stdout="[main abc1234] Plan added\n", returncode=0),
+        ]
+
+        def fake_run(command, **kwargs):
+            calls.append(command)
+            return responses.pop(0)
+
+        with patch("subprocess.run", side_effect=fake_run):
+            result = git_commit_paths_if_changed(
+                tmp_path,
+                [".scopewrite/plan.yml"],
+                "Plan added",
+            )
+
+        assert result == "abc1234"
+        assert calls == [
+            ["git", "add", "-A", "--", ".scopewrite/plan.yml"],
+            ["git", "diff", "--cached", "--quiet", "--", ".scopewrite/plan.yml"],
+            ["git", "commit", "-m", "Plan added", "--", ".scopewrite/plan.yml"],
+        ]
+
+
 class TestDefaultCommitMessage:
     def test_formats_correctly(self):
         msg = default_commit_message("p1-t1", "Set up project structure")
         assert msg == "feat(p1-t1): Set up project structure"
+
+
+class TestCallOllama:
+    def test_timeout_error_includes_diagnostic_context(self):
+        with patch("scopewrite.git_utils.urllib.request.urlopen", side_effect=TimeoutError("slow")):
+            with pytest.raises(RuntimeError, match="timed out after 5s"):
+                _call_ollama("hello", "http://localhost:11434", "llama3", timeout_seconds=5)
+
+    def test_http_error_includes_response_body(self):
+        import io
+        from urllib.error import HTTPError
+
+        err = HTTPError(
+            "http://localhost:11434/api/generate",
+            500,
+            "server error",
+            {},
+            io.BytesIO(b"model failed"),
+        )
+        with patch("scopewrite.git_utils.urllib.request.urlopen", side_effect=err):
+            with pytest.raises(RuntimeError, match="model failed"):
+                _call_ollama("hello", "http://localhost:11434", "llama3")
 
 
 class TestGitStatusDetailed:

@@ -64,6 +64,14 @@ class AgentConfig(BaseModel):
     codex_cmd: str = "codex"
     ollama_model: str = "llama3"
     ollama_host: str = "http://localhost:11434"
+    ollama_timeout_seconds: int = 300
+
+    @field_validator("ollama_timeout_seconds")
+    @classmethod
+    def _positive_ollama_timeout(cls, v: int) -> int:
+        if v <= 0:
+            raise ValueError("ollama_timeout_seconds must be positive")
+        return v
 
 
 class SafetyConfig(BaseModel):

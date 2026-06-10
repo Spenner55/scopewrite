@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import socket
 import subprocess
 import urllib.error
 import urllib.request
@@ -211,6 +212,7 @@ def generate_branch_name_ollama(
     phase_title: str,
     host: str,
     model: str,
+    timeout_seconds: int = 300,
 ) -> str:
     """Ask Ollama to classify the phase's purpose and name its branch.
 
@@ -251,7 +253,7 @@ def generate_branch_name_ollama(
     )
     if blueprint_excerpt:
         prompt += f"\n\nProject blueprint (excerpt):\n{blueprint_excerpt}"
-    response = _call_ollama(prompt, host, model)
+    response = _call_ollama(prompt, host, model, timeout_seconds=timeout_seconds)
     return _parse_branch_name_response(response, phase_id)
 
 
@@ -375,6 +377,7 @@ def ensure_phase_branch(
     branch_generator: str = "deterministic",
     ollama_host: str = "http://localhost:11434",
     ollama_model: str = "llama3",
+    ollama_timeout_seconds: int = 300,
 ) -> BranchResult:
     """Make sure the phase's branch exists and is checked out.
 
@@ -398,18 +401,31 @@ def ensure_phase_branch(
 
     title = get_phase_title(project_root, phase_id) or phase_id
     branch_name = ""
+    fallback_reason = ""
     if branch_generator == "ollama":
         try:
             branch_name = generate_branch_name_ollama(
-                project_root, phase_id, title, ollama_host, ollama_model
+                project_root,
+                phase_id,
+                title,
+                ollama_host,
+                ollama_model,
+                timeout_seconds=ollama_timeout_seconds,
             )
-        except RuntimeError:
+        except RuntimeError as exc:
             branch_name = ""
+            fallback_reason = f"Ollama branch naming failed; using deterministic branch name. {exc}"
         if branch_name and branch_exists(project_root, branch_name):
+            fallback_reason = (
+                f"Ollama branch naming returned existing branch '{branch_name}'; "
+                "using deterministic branch name."
+            )
             branch_name = ""
     if not branch_name:
         branch_name = generate_phase_branch_name(phase_id, title)
     result = create_branch(project_root, branch_name)
+    if result.success and fallback_reason:
+        result.error = fallback_reason
     if result.success:
         set_phase_branch(project_root, phase_id, branch_name)
     return result
@@ -427,6 +443,17 @@ def git_status_short(project_root: Path) -> str:
             f"git status failed (not inside a git repo?):\n{result.stderr.strip()}"
         )
     return result.stdout.strip()
+
+
+def git_stage_paths(project_root: Path, paths: list[str]) -> None:
+    result = subprocess.run(
+        ["git", "add", "-A", "--", *paths],
+        cwd=str(project_root),
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode != 0:
+        raise RuntimeError(f"git add failed:\n{result.stderr}")
 
 
 def git_stage_all(project_root: Path) -> None:
@@ -453,6 +480,38 @@ def git_commit(project_root: Path, message: str) -> str:
         raise RuntimeError(f"git commit failed:\n{result.stderr}")
     sha = _extract_sha(result.stdout)
     return sha
+
+
+def git_commit_if_changed(project_root: Path, message: str) -> Optional[str]:
+    """Stage and commit all changes when the working tree is dirty."""
+    if is_working_tree_clean(project_root):
+        return None
+    return git_commit(project_root, message)
+
+
+def git_commit_paths_if_changed(project_root: Path, paths: list[str], message: str) -> Optional[str]:
+    """Stage and commit only the supplied pathspecs when they have staged changes."""
+    git_stage_paths(project_root, paths)
+
+    result = subprocess.run(
+        ["git", "diff", "--cached", "--quiet", "--", *paths],
+        cwd=str(project_root),
+    )
+    if result.returncode == 0:
+        return None
+    if result.returncode not in (0, 1):
+        raise RuntimeError("git diff failed while checking staged paths.")
+
+    result = subprocess.run(
+        ["git", "commit", "-m", message, "--", *paths],
+        cwd=str(project_root),
+        capture_output=True,
+        text=True,
+    )
+
+    if result.returncode != 0:
+        raise RuntimeError(f"git commit failed:\n{result.stderr}")
+    return _extract_sha(result.stdout)
 
 
 def _extract_sha(commit_output: str) -> str:
@@ -504,23 +563,48 @@ def default_commit_message(task_id: str, task_title: str) -> str:
     return f"feat({task_id}): {task_title}"
 
 
-def _call_ollama(prompt: str, host: str, model: str) -> str:
+def _call_ollama(prompt: str, host: str, model: str, timeout_seconds: int = 300) -> str:
     """Blocking Ollama call. Returns the response text."""
     url = f"{host.rstrip('/')}/api/generate"
     payload = json.dumps({"model": model, "prompt": prompt, "stream": False}).encode()
     req = urllib.request.Request(url, data=payload, headers={"Content-Type": "application/json"})
     try:
-        with urllib.request.urlopen(req, timeout=60) as resp:
-            data = json.loads(resp.read().decode())
+        with urllib.request.urlopen(req, timeout=timeout_seconds) as resp:
+            body = resp.read().decode()
+            data = json.loads(body)
             return str(data.get("response", "")).strip()
+    except (TimeoutError, socket.timeout) as exc:
+        raise RuntimeError(
+            f"Ollama timed out after {timeout_seconds}s waiting for a response from {url}. "
+            f"The request was sent with model={model!r} and prompt_chars={len(prompt)}; "
+            "Ollama may still have been loading the model or generating."
+        ) from exc
+    except urllib.error.HTTPError as exc:
+        try:
+            body = exc.read().decode(errors="replace").strip()
+        except Exception:
+            body = ""
+        detail = f" Response body: {body[:500]}" if body else ""
+        raise RuntimeError(
+            f"Ollama returned HTTP {exc.code} from {url} for model={model!r}.{detail}"
+        ) from exc
     except urllib.error.URLError as exc:
         raise RuntimeError(
-            f"Cannot reach Ollama at {host}.\n"
+            f"Cannot reach Ollama at {host}: {exc.reason}.\n"
             "Make sure Ollama is running: ollama serve"
+        ) from exc
+    except json.JSONDecodeError as exc:
+        raise RuntimeError(
+            f"Ollama returned invalid JSON from {url} for model={model!r}."
         ) from exc
 
 
-def generate_commit_message(project_root: Path, host: str, model: str) -> str:
+def generate_commit_message(
+    project_root: Path,
+    host: str,
+    model: str,
+    timeout_seconds: int = 300,
+) -> str:
     """Ask Ollama to write a conventional commit message from the current git diff."""
     status = subprocess.run(
         ["git", "status", "--short"],
@@ -543,4 +627,4 @@ def generate_commit_message(project_root: Path, host: str, model: str) -> str:
         f"Git status:\n{status}\n\n"
         f"Diff:\n{diff}"
     )
-    return _call_ollama(prompt, host, model)
+    return _call_ollama(prompt, host, model, timeout_seconds=timeout_seconds)

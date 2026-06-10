@@ -104,6 +104,7 @@ def cmd_run_task(
             branch_generator=cfg.agent.branch_generator,
             ollama_host=cfg.agent.ollama_host,
             ollama_model=cfg.agent.ollama_model,
+            ollama_timeout_seconds=cfg.agent.ollama_timeout_seconds,
         )
     except RuntimeError as exc:
         c.error(str(exc))

@@ -161,6 +161,36 @@ class TestInitCLI:
         assert "ScopeWrite initialized" in result.output
 
 
+# ---- new --------------------------------------------------------------------
+
+
+class TestNewCommand:
+    def test_new_auto_commits_created_project(self, tmp_path, fake_global_config, monkeypatch):
+        project_dir = tmp_path / "my-app"
+        project_dir.mkdir()
+        monkeypatch.chdir(tmp_path)
+
+        prompt_answers = iter(["My App", "1", "1", "1", "1", "", "", ""])
+        monkeypatch.setattr(
+            "scopewrite.commands.new.Prompt.ask",
+            lambda *args, **kwargs: next(prompt_answers),
+        )
+        monkeypatch.setattr("scopewrite.commands.new.typer.confirm", lambda *args, **kwargs: True)
+        monkeypatch.setattr("scopewrite.commands.new.create_project", lambda **kwargs: project_dir)
+
+        calls = []
+        monkeypatch.setattr(
+            "scopewrite.commands.new.git_commit_if_changed",
+            lambda root, message: calls.append((root, message)) or "abc1234",
+        )
+
+        from scopewrite.commands.new import cmd_new
+
+        cmd_new(idea="A task tracker")
+
+        assert calls == [(project_dir, "Initial commit")]
+
+
 # ---- status -----------------------------------------------------------------
 
 
@@ -561,7 +591,10 @@ class TestRunTaskNonInteractiveCLI:
 
         approve_plan(project_with_plan)
         monkeypatch.chdir(project_with_plan)
-        cfg = ScopeWriteConfig(safety=SafetyConfig(require_task_approval=False))
+        cfg = ScopeWriteConfig(
+            safety=SafetyConfig(require_task_approval=False),
+            agent={"ollama_timeout_seconds": 600},
+        )
         monkeypatch.setattr("scopewrite.commands.run.load_config", lambda root: cfg)
 
         captured = {}
@@ -576,3 +609,4 @@ class TestRunTaskNonInteractiveCLI:
 
         assert result.exit_code == 0
         assert captured["require_task_approval"] is False
+        assert captured["ollama_timeout_seconds"] == 600
