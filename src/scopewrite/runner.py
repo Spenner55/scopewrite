@@ -303,7 +303,7 @@ def _run_manual_adapter(
     exports_dir.mkdir(parents=True, exist_ok=True)
     ts = transcript_path.stem
     export_path = exports_dir / f"{task_id}-{ts}.txt"
-    export_path.write_text(prompt, encoding="utf-8")
+    export_path.write_text(redact(prompt), encoding="utf-8")
 
     placeholder = (
         f"[manual] Prompt exported to: {export_path}\n"

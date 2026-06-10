@@ -10,6 +10,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Optional
 
+from scopewrite.redaction import redact
+
 if TYPE_CHECKING:
     from scopewrite.tasks import TaskFile
 
@@ -252,7 +254,7 @@ def _save_diff_artifact(project_root: Path, task_id: str, base_ref: str) -> Path
     artifacts_dir.mkdir(parents=True, exist_ok=True)
     ts = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H-%M-%S")
     artifact_path = artifacts_dir / f"{ts}.patch"
-    artifact_path.write_text(diff_content or "(no changes)", encoding="utf-8")
+    artifact_path.write_text(redact(diff_content) or "(no changes)", encoding="utf-8")
     return artifact_path
 
 

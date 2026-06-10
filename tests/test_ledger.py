@@ -62,6 +62,14 @@ class TestRecord:
         assert entry["exit_code"] == 0
         assert entry["status"] == "done"
 
+    def test_secret_in_extra_kwargs_is_redacted(self, tmp_path):
+        _init_state(tmp_path)
+        secret = "sk-ant-api03-AAAABBBBCCCCDDDDEEEEFFFFGGGGHHHH"
+        record(tmp_path, "run_failed", task_id="p1-t1", error=f"auth failed: {secret}")
+        entry = json.loads(history_path(tmp_path).read_text().strip())
+        assert secret not in entry["error"]
+        assert "[REDACTED]" in entry["error"]
+
     def test_appends_multiple_events(self, tmp_path):
         _init_state(tmp_path)
         record(tmp_path, "event_one", task_id="p1-t1")

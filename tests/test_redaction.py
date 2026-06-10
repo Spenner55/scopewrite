@@ -13,12 +13,40 @@ from scopewrite.prompt_gen import save_task_prompt
 from scopewrite.redaction import (
     REDACTION_MARKER,
     redact,
+    redact_mapping,
     truncate_transcript,
 )
 from scopewrite.runner import run_task, transcripts_dir
 from scopewrite.state import STATE_DIR
 from scopewrite.tasks import TaskFile, save_task
 from scopewrite.validator import validate_task, get_last_validation
+
+
+_SECRET = "sk-ant-api03-abcdefghijklmnopqrstuvwxyz123456"
+
+
+class TestRedactMapping:
+    def test_redacts_string_values(self):
+        result = redact_mapping({"error": f"failed: {_SECRET}"})
+        assert _SECRET not in result["error"]
+        assert REDACTION_MARKER in result["error"]
+
+    def test_leaves_non_string_values_unchanged(self):
+        result = redact_mapping({"exit_code": 0, "ok": True, "ratio": 1.5})
+        assert result == {"exit_code": 0, "ok": True, "ratio": 1.5}
+
+    def test_redacts_nested_dict(self):
+        result = redact_mapping({"meta": {"token": _SECRET}})
+        assert _SECRET not in result["meta"]["token"]
+
+    def test_redacts_list_elements(self):
+        result = redact_mapping({"cmd": ["run", _SECRET]})
+        assert _SECRET not in result["cmd"][1]
+
+    def test_does_not_mutate_input(self):
+        original = {"error": _SECRET}
+        redact_mapping(original)
+        assert original["error"] == _SECRET
 
 
 # ---------------------------------------------------------------------------
