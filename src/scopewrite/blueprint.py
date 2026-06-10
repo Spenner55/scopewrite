@@ -343,12 +343,16 @@ def _stream_codex(
             )
 
 
+_OLLAMA_NUM_CTX = 32768
+
+
 def _stream_ollama(system_prompt: str, user_prompt: str, host: str, model: str) -> Iterator[str]:
-    """Stream tokens from a local Ollama instance."""
-    from rich.live import Live
-    from rich.spinner import Spinner
-    from rich.text import Text
-    from rich.console import Console
+    """Stream tokens from a local Ollama instance with a live status display."""
+    from scopewrite.ollama_status import (
+        OllamaStatusDisplay,
+        PHASE_GENERATING,
+        PHASE_LOADING,
+    )
 
     url = f"{host.rstrip('/')}/api/generate"
     payload = json.dumps({
@@ -357,43 +361,42 @@ def _stream_ollama(system_prompt: str, user_prompt: str, host: str, model: str) 
         "prompt": user_prompt,
         "stream": True,
         "think": False,
-        "options": {"num_ctx": 32768},
+        "options": {"num_ctx": _OLLAMA_NUM_CTX},
     }).encode()
 
     req = urllib.request.Request(
         url, data=payload, headers={"Content-Type": "application/json"}
     )
-    console = Console(stderr=True)
-    spinner = Spinner("dots")
-    token_count = 0
-    start_time = time.monotonic()
 
-    def _status() -> Text:
-        elapsed = time.monotonic() - start_time
-        t = Text()
-        rendered = spinner.render(time.monotonic())
-        t.append_text(rendered if isinstance(rendered, Text) else Text.from_markup(str(rendered)))
-        t.append(f"  Ollama generating…  {token_count} tokens  {elapsed:.1f}s", style="dim")
-        return t
+    # Reasoning models (qwen3, deepseek-r1, …) emit their chain-of-thought
+    # inline inside <think>…</think>; track that span so the panel can show a
+    # distinct "Reasoning" phase while it streams.
+    in_think = False
 
     try:
         with urllib.request.urlopen(req, timeout=600) as resp:
-            with Live(_status(), console=console, refresh_per_second=10, transient=True) as live:
+            with OllamaStatusDisplay(model, host, context_size=_OLLAMA_NUM_CTX) as status:
+                status.set_phase(PHASE_LOADING)
                 for raw_line in resp:
                     if not raw_line.strip():
                         continue
                     chunk = json.loads(raw_line.decode())
                     token = chunk.get("response", "")
                     if token:
-                        token_count += 1
-                        live.update(_status())
+                        if "<think>" in token:
+                            in_think = True
+                        status.record_chunk(raw_bytes=len(raw_line), reasoning=in_think)
+                        if "</think>" in token:
+                            in_think = False
+                            status.set_phase(PHASE_GENERATING)
                         yield token
                     if chunk.get("done"):
-                        eval_count = chunk.get("eval_count", 0)
-                        eval_duration_ns = chunk.get("eval_duration", 0)
-                        if eval_count and eval_duration_ns:
-                            tps = eval_count / (eval_duration_ns / 1e9)
-                            console.print(f"  {eval_count} tokens  {tps:.1f} tok/s", style="dim")
+                        status.finish(
+                            eval_count=chunk.get("eval_count", 0),
+                            eval_duration_ns=chunk.get("eval_duration", 0),
+                            load_duration_ns=chunk.get("load_duration", 0),
+                            total_duration_ns=chunk.get("total_duration", 0),
+                        )
                         break
     except urllib.error.URLError as exc:
         raise RuntimeError(
