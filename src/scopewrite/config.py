@@ -78,8 +78,6 @@ class SafetyConfig(BaseModel):
     require_blueprint_approval: bool = True
     require_task_approval: bool = True
     require_commit_approval: bool = True
-    auto_commit: bool = False
-    auto_push: bool = False
     prompt_review_required: bool = True
     audit_before_commit_required: bool = True
 
@@ -155,10 +153,6 @@ _PROJECT_CONFIG_TEMPLATE = """\
 version: "1"
 
 safety:
-  # Never stage/commit automatically; always require human approval.
-  auto_commit: false
-  auto_push: false
-
   # Require explicit approval before running agent prompts.
   prompt_review_required: true
 

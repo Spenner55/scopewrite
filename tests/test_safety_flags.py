@@ -3,9 +3,12 @@
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import pytest
+import typer
 import yaml
 
-from scopewrite.config import SafetyConfig, ScopeWriteConfig
+from scopewrite.audit import AuditResult
+from scopewrite.config import AgentConfig, SafetyConfig, ScopeWriteConfig
 from scopewrite.db.schema import connect, init_db
 from scopewrite.git_utils import GitStatusSummary
 from scopewrite.planner import PlanPhase, PlanTask, is_plan_approved, save_plan
@@ -218,7 +221,9 @@ def test_commit_approval_disabled_skips_confirmation(tmp_path):
     phases = [PlanPhase(id="p1", title="Foundation", tasks=[PlanTask(id="p1-t1", title="Init DB")])]
     save_plan(tmp_path, phases)
 
-    cfg = ScopeWriteConfig(safety=SafetyConfig(require_commit_approval=False))
+    cfg = ScopeWriteConfig(
+        safety=SafetyConfig(require_commit_approval=False, audit_before_commit_required=False)
+    )
 
     _staged_summary = GitStatusSummary(staged=["src/main.py"])
 
@@ -243,7 +248,9 @@ def test_commit_approval_enabled_prompts_confirmation(tmp_path):
     phases = [PlanPhase(id="p1", title="Foundation", tasks=[PlanTask(id="p1-t1", title="Init DB")])]
     save_plan(tmp_path, phases)
 
-    cfg = ScopeWriteConfig(safety=SafetyConfig(require_commit_approval=True))
+    cfg = ScopeWriteConfig(
+        safety=SafetyConfig(require_commit_approval=True, audit_before_commit_required=False)
+    )
     _staged_summary = GitStatusSummary(staged=["src/main.py"])
 
     with (
@@ -258,3 +265,220 @@ def test_commit_approval_enabled_prompts_confirmation(tmp_path):
         cmd_commit_task("p1-t1", message=None, yes=False)
 
     mock_confirm.assert_called_once()
+
+
+# ---------------------------------------------------------------------------
+# audit_before_commit_required
+# ---------------------------------------------------------------------------
+
+def _audit(verdict: str) -> AuditResult:
+    return AuditResult(task_id="p1-t1", verdict=verdict, created_at="2026-06-10T00:00:00")
+
+
+_AUDIT_GATE_CFG = ScopeWriteConfig(
+    agent=AgentConfig(commit_generator="default"),
+    safety=SafetyConfig(audit_before_commit_required=True),
+)
+
+
+def _commit_patches(tmp_path, latest_audit):
+    return (
+        patch("scopewrite.commands._helpers.find_project_root", return_value=tmp_path),
+        patch("scopewrite.commands._helpers.load_latest_audit", return_value=latest_audit),
+        patch("scopewrite.commands.commit.load_config", return_value=_AUDIT_GATE_CFG),
+        patch("scopewrite.commands.commit.get_task_title", return_value="Init DB"),
+        patch(
+            "scopewrite.commands.commit.git_status_detailed",
+            return_value=GitStatusSummary(staged=["src/main.py"]),
+        ),
+        patch("scopewrite.commands.commit.commit_task", return_value="abc1234"),
+    )
+
+
+def test_audit_gate_blocks_commit_without_audit(tmp_path):
+    """audit_before_commit_required blocks sw commit task when no audit exists."""
+    _setup_project(tmp_path)
+    patches = _commit_patches(tmp_path, latest_audit=None)
+    with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5] as mock_commit:
+        from scopewrite.commands.commit import cmd_commit_task
+        with pytest.raises(typer.Exit) as excinfo:
+            cmd_commit_task("p1-t1", message=None, yes=True)
+    assert excinfo.value.exit_code == 1
+    mock_commit.assert_not_called()
+
+
+def test_audit_gate_blocks_commit_on_fail_verdict(tmp_path):
+    _setup_project(tmp_path)
+    patches = _commit_patches(tmp_path, latest_audit=_audit("fail"))
+    with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5] as mock_commit:
+        from scopewrite.commands.commit import cmd_commit_task
+        with pytest.raises(typer.Exit) as excinfo:
+            cmd_commit_task("p1-t1", message=None, yes=True)
+    assert excinfo.value.exit_code == 1
+    mock_commit.assert_not_called()
+
+
+def test_audit_gate_allows_commit_on_pass_verdict(tmp_path):
+    _setup_project(tmp_path)
+    patches = _commit_patches(tmp_path, latest_audit=_audit("pass"))
+    with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5] as mock_commit:
+        from scopewrite.commands.commit import cmd_commit_task
+        cmd_commit_task("p1-t1", message=None, yes=True)
+    mock_commit.assert_called_once()
+
+
+def test_audit_gate_force_overrides_missing_audit(tmp_path):
+    _setup_project(tmp_path)
+    patches = _commit_patches(tmp_path, latest_audit=None)
+    with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5] as mock_commit:
+        from scopewrite.commands.commit import cmd_commit_task
+        cmd_commit_task("p1-t1", message=None, yes=True, force=True)
+    mock_commit.assert_called_once()
+
+
+def test_audit_gate_disabled_skips_check(tmp_path):
+    """audit_before_commit_required=False commits without consulting audits."""
+    _setup_project(tmp_path)
+    cfg = ScopeWriteConfig(
+        agent=AgentConfig(commit_generator="default"),
+        safety=SafetyConfig(audit_before_commit_required=False),
+    )
+    with (
+        patch("scopewrite.commands._helpers.find_project_root", return_value=tmp_path),
+        patch("scopewrite.commands._helpers.load_latest_audit") as mock_load,
+        patch("scopewrite.commands.commit.load_config", return_value=cfg),
+        patch("scopewrite.commands.commit.get_task_title", return_value="Init DB"),
+        patch(
+            "scopewrite.commands.commit.git_status_detailed",
+            return_value=GitStatusSummary(staged=["src/main.py"]),
+        ),
+        patch("scopewrite.commands.commit.commit_task", return_value="abc1234") as mock_commit,
+    ):
+        from scopewrite.commands.commit import cmd_commit_task
+        cmd_commit_task("p1-t1", message=None, yes=True)
+    mock_commit.assert_called_once()
+    mock_load.assert_not_called()
+
+
+def test_audit_gate_blocks_commit_msg(tmp_path):
+    """sw commit-msg is blocked by the audit gate too."""
+    _setup_project(tmp_path)
+    with (
+        patch("scopewrite.commands._helpers.find_project_root", return_value=tmp_path),
+        patch("scopewrite.commands._helpers.load_latest_audit", return_value=None),
+        patch("scopewrite.commands.commit_msg.load_config", return_value=_AUDIT_GATE_CFG),
+        patch("scopewrite.commands.commit_msg.generate_and_save_commit_msg") as mock_gen,
+    ):
+        from scopewrite.commands.commit_msg import cmd_commit_msg
+        with pytest.raises(typer.Exit):
+            cmd_commit_msg("p1-t1", use_ollama=False)
+    mock_gen.assert_not_called()
+
+
+def test_audit_gate_blocks_pr_desc(tmp_path):
+    """sw pr-desc is blocked by the audit gate too."""
+    _setup_project(tmp_path)
+    with (
+        patch("scopewrite.commands._helpers.find_project_root", return_value=tmp_path),
+        patch("scopewrite.commands._helpers.load_latest_audit", return_value=_audit("fail")),
+        patch("scopewrite.commands.pr_desc.load_config", return_value=_AUDIT_GATE_CFG),
+        patch("scopewrite.commands.pr_desc.generate_and_save_pr_desc") as mock_gen,
+    ):
+        from scopewrite.commands.pr_desc import cmd_pr_desc
+        with pytest.raises(typer.Exit):
+            cmd_pr_desc("p1-t1")
+    mock_gen.assert_not_called()
+
+
+# ---------------------------------------------------------------------------
+# prompt_review_required
+# ---------------------------------------------------------------------------
+
+def _run_gate_patches(tmp_path, cfg, interactive=True):
+    return (
+        patch("scopewrite.commands._helpers.find_project_root", return_value=tmp_path),
+        patch("scopewrite.commands.run.is_plan_approved", return_value=True),
+        patch("scopewrite.commands.run.load_config", return_value=cfg),
+        patch(
+            "scopewrite.commands.run.list_generated_prompts",
+            return_value=[("p1", "p1-t1", Path(".scopewrite/prompts/p1/p1-t1.md"))],
+        ),
+        patch("scopewrite.commands.run.sys.stdin.isatty", return_value=interactive),
+        patch("scopewrite.commands.run.run_task", return_value=0),
+    )
+
+
+def test_prompt_review_declined_does_not_run(tmp_path):
+    """prompt_review_required=True + declined confirmation never invokes run_task."""
+    _setup_project(tmp_path)
+    cfg = ScopeWriteConfig(safety=SafetyConfig(prompt_review_required=True))
+    p = _run_gate_patches(tmp_path, cfg)
+    with (
+        p[0], p[1], p[2], p[3], p[4],
+        p[5] as mock_run,
+        patch("typer.confirm", return_value=False),
+    ):
+        from scopewrite.commands.run import cmd_run_task
+        with pytest.raises(typer.Exit) as excinfo:
+            cmd_run_task("p1-t1", "claude-code")
+    assert excinfo.value.exit_code == 0
+    mock_run.assert_not_called()
+
+
+def test_prompt_review_approved_runs(tmp_path):
+    _setup_project(tmp_path)
+    cfg = ScopeWriteConfig(safety=SafetyConfig(prompt_review_required=True))
+    p = _run_gate_patches(tmp_path, cfg)
+    with (
+        p[0], p[1], p[2], p[3], p[4],
+        p[5] as mock_run,
+        patch("typer.confirm", return_value=True) as mock_confirm,
+    ):
+        from scopewrite.commands.run import cmd_run_task
+        cmd_run_task("p1-t1", "claude-code")
+    mock_confirm.assert_called_once()
+    mock_run.assert_called_once()
+
+
+def test_prompt_review_skipped_for_fake_adapter(tmp_path):
+    """The review gate does not apply to the fake adapter (no real agent runs)."""
+    _setup_project(tmp_path)
+    cfg = ScopeWriteConfig(safety=SafetyConfig(prompt_review_required=True))
+    p = _run_gate_patches(tmp_path, cfg)
+    with (
+        p[0], p[1], p[2], p[3], p[4],
+        p[5] as mock_run,
+        patch("typer.confirm") as mock_confirm,
+    ):
+        from scopewrite.commands.run import cmd_run_task
+        cmd_run_task("p1-t1", "fake")
+    mock_confirm.assert_not_called()
+    mock_run.assert_called_once()
+
+
+def test_prompt_review_non_interactive_auto_denies(tmp_path):
+    """prompt_review_required in a non-interactive session exits 1 before running."""
+    _setup_project(tmp_path)
+    cfg = ScopeWriteConfig(safety=SafetyConfig(prompt_review_required=True))
+    p = _run_gate_patches(tmp_path, cfg, interactive=False)
+    with p[0], p[1], p[2], p[3], p[4], p[5] as mock_run:
+        from scopewrite.commands.run import cmd_run_task
+        with pytest.raises(typer.Exit) as excinfo:
+            cmd_run_task("p1-t1", "claude-code")
+    assert excinfo.value.exit_code == 1
+    mock_run.assert_not_called()
+
+
+def test_prompt_review_disabled_skips_confirmation(tmp_path):
+    _setup_project(tmp_path)
+    cfg = ScopeWriteConfig(safety=SafetyConfig(prompt_review_required=False))
+    p = _run_gate_patches(tmp_path, cfg)
+    with (
+        p[0], p[1], p[2], p[3], p[4],
+        p[5] as mock_run,
+        patch("typer.confirm") as mock_confirm,
+    ):
+        from scopewrite.commands.run import cmd_run_task
+        cmd_run_task("p1-t1", "claude-code")
+    mock_confirm.assert_not_called()
+    mock_run.assert_called_once()
