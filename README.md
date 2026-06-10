@@ -112,6 +112,7 @@ By default, ScopeWrite uses local Ollama for blueprint generation. You can overr
 sw blueprint generate --ollama
 sw blueprint generate --claude
 sw blueprint generate --codex
+sw blueprint generate --codex --codex-model gpt-5.5 --codex-reasoning-effort high
 ```
 
 Review the generated files in `.scopewrite/blueprints/`, then approve them:

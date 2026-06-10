@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import fnmatch
+import os
 import subprocess
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -147,14 +148,30 @@ def _get_changed_files(project_root: Path, base_ref: str) -> list[str]:
     )
     unstaged_files = [p for p in result.stdout.splitlines() if p]
     staged_files = [p for p in staged.stdout.splitlines() if p] if staged.returncode == 0 else []
+    untracked_files = _get_untracked_files(project_root)
     # Deduplicate while preserving order
     seen: set[str] = set()
     merged: list[str] = []
-    for f in staged_files + unstaged_files:
+    for f in staged_files + unstaged_files + untracked_files:
         if f not in seen:
             seen.add(f)
             merged.append(f)
     return merged
+
+
+def _get_untracked_files(project_root: Path) -> list[str]:
+    """Return untracked, non-ignored file paths."""
+    result = subprocess.run(
+        ["git", "ls-files", "--others", "--exclude-standard"],
+        cwd=str(project_root),
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode != 0:
+        raise RuntimeError(
+            f"git ls-files --others --exclude-standard failed:\n{result.stderr.strip()}"
+        )
+    return [p for p in result.stdout.splitlines() if p]
 
 
 def _get_diff_stat(project_root: Path, base_ref: str) -> str:
@@ -168,7 +185,39 @@ def _get_diff_stat(project_root: Path, base_ref: str) -> str:
         raise RuntimeError(
             f"git diff --stat failed:\n{result.stderr.strip()}"
         )
-    return result.stdout.strip() or "(no uncommitted changes)"
+    stat_parts: list[str] = []
+    if result.stdout.strip():
+        stat_parts.append(result.stdout.strip())
+
+    untracked_files = _get_untracked_files(project_root)
+    if untracked_files:
+        stat_parts.append(
+            "Untracked files:\n" + "\n".join(f"  {path}" for path in untracked_files)
+        )
+
+    return "\n\n".join(stat_parts) or "(no uncommitted changes)"
+
+
+def _get_untracked_diff(project_root: Path, untracked_files: list[str]) -> str:
+    """Return patch content for untracked files."""
+    chunks: list[str] = []
+    for path in untracked_files:
+        result = subprocess.run(
+            ["git", "diff", "--no-index", "--", os.devnull, path],
+            cwd=str(project_root),
+            capture_output=True,
+            text=True,
+        )
+        if result.returncode not in (0, 1):
+            raise RuntimeError(
+                f"git diff --no-index failed for {path}:\n{result.stderr.strip()}"
+            )
+        if result.stdout:
+            chunks.append(result.stdout)
+        else:
+            chunks.append(f"Untracked empty file: {path}\n")
+
+    return "\n".join(chunks)
 
 
 def _save_diff_artifact(project_root: Path, task_id: str, base_ref: str) -> Path:
@@ -193,6 +242,11 @@ def _save_diff_artifact(project_root: Path, task_id: str, base_ref: str) -> Path
     )
     if staged.returncode == 0 and staged.stdout:
         diff_content = staged.stdout + diff_content
+
+    untracked_files = _get_untracked_files(project_root)
+    if untracked_files:
+        untracked_diff = _get_untracked_diff(project_root, untracked_files)
+        diff_content = diff_content + ("\n" if diff_content else "") + untracked_diff
 
     artifacts_dir = project_root / ".scopewrite" / "diffs" / task_id
     artifacts_dir.mkdir(parents=True, exist_ok=True)

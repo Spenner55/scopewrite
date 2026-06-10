@@ -74,6 +74,25 @@ def _invoke(directory: Path, *args: str, **kwargs) -> object:
         os.chdir(original)
 
 
+def _write_intake(project_root: Path) -> None:
+    intake_path = project_root / STATE_DIR / "intake.yml"
+    intake_path.write_text(
+        "\n".join(
+            [
+                "app:",
+                "  name: testapp",
+                "  idea: A task tracker",
+                "  stack_preset: react-express-postgres",
+                "  auth_mode: none",
+                "  billing_mode: none",
+                "  app_size: tiny_demo",
+                "",
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+
 # ---- Global config isolation ------------------------------------------------
 
 
@@ -387,6 +406,66 @@ class TestInvalidGeneratorFlags:
         result = _invoke(tmp_path, "plan", "generate", "--codex", "--ollama")
         assert result.exit_code == 1
         assert "only one of" in result.output
+
+
+class TestBlueprintCodexOptions:
+    def test_blueprint_generate_passes_codex_options(self, fake_global_config, monkeypatch):
+        captured = {}
+
+        def _capture_generate(**kwargs):
+            captured.update(kwargs)
+
+        monkeypatch.setattr("scopewrite.cli.cmd_blueprint_generate", _capture_generate)
+
+        result = runner.invoke(
+            app,
+            [
+                "blueprint",
+                "generate",
+                "--codex",
+                "--codex-model",
+                "gpt-5.5",
+                "--codex-reasoning-effort",
+                "high",
+            ],
+        )
+
+        assert result.exit_code == 0
+        assert captured == {
+            "generator": "codex",
+            "codex_model": "gpt-5.5",
+            "codex_reasoning_effort": "high",
+        }
+
+    def test_blueprint_generate_rejects_codex_model_with_ollama(self, project_root):
+        _write_intake(project_root)
+
+        result = _invoke(
+            project_root,
+            "blueprint",
+            "generate",
+            "--ollama",
+            "--codex-model",
+            "gpt-5.5",
+        )
+
+        assert result.exit_code == 1
+        assert "only valid with the Codex generator" in result.output
+
+    def test_blueprint_generate_rejects_invalid_codex_reasoning_effort(self, project_root):
+        _write_intake(project_root)
+
+        result = _invoke(
+            project_root,
+            "blueprint",
+            "generate",
+            "--codex",
+            "--codex-reasoning-effort",
+            "extreme",
+        )
+
+        assert result.exit_code == 1
+        assert "Invalid Codex reasoning effort" in result.output
 
 
 # ---- nested directory project root discovery --------------------------------

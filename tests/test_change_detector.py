@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import subprocess
-from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -30,14 +29,26 @@ def _make_task(forbidden_files: list[str] | None = None) -> TaskFile:
     )
 
 
-def _mock_git_run(changed_files: list[str], diff_stat: str = "1 file changed", diff: str = "diff content"):
+def _mock_git_run(
+    changed_files: list[str],
+    diff_stat: str = "1 file changed",
+    diff: str = "diff content",
+    untracked_files: list[str] | None = None,
+    untracked_diff: str = "untracked diff content",
+):
     """Return a side_effect callable for subprocess.run covering all git calls."""
 
     def _side_effect(args, **kwargs):
         mock = MagicMock()
         mock.returncode = 0
         cmd = " ".join(args)
-        if "--name-only" in cmd and "--cached" in cmd:
+        if "ls-files --others --exclude-standard" in cmd:
+            paths = untracked_files or []
+            mock.stdout = "\n".join(paths) + ("\n" if paths else "")
+        elif "--no-index" in cmd:
+            mock.returncode = 1
+            mock.stdout = untracked_diff
+        elif "--name-only" in cmd and "--cached" in cmd:
             mock.stdout = ""
         elif "--name-only" in cmd:
             mock.stdout = "\n".join(changed_files) + ("\n" if changed_files else "")
@@ -247,6 +258,22 @@ class TestDetectChanges:
             result = detect_changes(tmp_path, "p1-t1", save_artifact=False)
         assert "src/app.py" in result.changed_files
 
+    def test_returns_untracked_files(self, tmp_path):
+        with patch(
+            "subprocess.run",
+            side_effect=_mock_git_run([], untracked_files=["src/new.py"]),
+        ):
+            result = detect_changes(tmp_path, "p1-t1", save_artifact=False)
+        assert result.changed_files == ["src/new.py"]
+
+    def test_deduplicates_tracked_and_untracked_files(self, tmp_path):
+        with patch(
+            "subprocess.run",
+            side_effect=_mock_git_run(["src/app.py"], untracked_files=["src/app.py"]),
+        ):
+            result = detect_changes(tmp_path, "p1-t1", save_artifact=False)
+        assert result.changed_files == ["src/app.py"]
+
     def test_no_forbidden_violations_without_task(self, tmp_path):
         with patch("subprocess.run", side_effect=_mock_git_run([".env"])):
             result = detect_changes(tmp_path, "p1-t1", save_artifact=False)
@@ -270,12 +297,34 @@ class TestDetectChanges:
             result = detect_changes(tmp_path, "p1-t1", save_artifact=False)
         assert "2 files changed" in result.diff_stat
 
+    def test_diff_stat_includes_untracked_files(self, tmp_path):
+        with patch(
+            "subprocess.run",
+            side_effect=_mock_git_run([], diff_stat="", untracked_files=["src/new.py"]),
+        ):
+            result = detect_changes(tmp_path, "p1-t1", save_artifact=False)
+        assert "Untracked files:" in result.diff_stat
+        assert "src/new.py" in result.diff_stat
+
     def test_save_artifact_writes_patch_file(self, tmp_path):
         with patch("subprocess.run", side_effect=_mock_git_run(["src/app.py"])):
             result = detect_changes(tmp_path, "p1-t1", save_artifact=True)
         assert result.diff_artifact_path is not None
         assert result.diff_artifact_path.exists()
         assert result.diff_artifact_path.suffix == ".patch"
+
+    def test_save_artifact_includes_untracked_diff(self, tmp_path):
+        with patch(
+            "subprocess.run",
+            side_effect=_mock_git_run(
+                [],
+                untracked_files=["src/new.py"],
+                untracked_diff="diff --git a/src/new.py b/src/new.py\n+hello\n",
+            ),
+        ):
+            result = detect_changes(tmp_path, "p1-t1", save_artifact=True)
+        assert result.diff_artifact_path is not None
+        assert "src/new.py" in result.diff_artifact_path.read_text(encoding="utf-8")
 
     def test_save_artifact_false_returns_none_path(self, tmp_path):
         with patch("subprocess.run", side_effect=_mock_git_run(["src/app.py"])):
@@ -305,3 +354,34 @@ class TestDetectChanges:
         with patch("subprocess.run", side_effect=_fail):
             with pytest.raises(RuntimeError, match="git diff"):
                 detect_changes(tmp_path, "p1-t1", save_artifact=False)
+
+    def test_real_git_repo_detects_untracked_sensitive_forbidden_file(self, tmp_path):
+        subprocess.run(["git", "init"], cwd=str(tmp_path), check=True, capture_output=True)
+        subprocess.run(
+            ["git", "config", "user.email", "test@example.com"],
+            cwd=str(tmp_path),
+            check=True,
+            capture_output=True,
+        )
+        subprocess.run(
+            ["git", "config", "user.name", "Test"],
+            cwd=str(tmp_path),
+            check=True,
+            capture_output=True,
+        )
+        (tmp_path / "README.md").write_text("hello", encoding="utf-8")
+        subprocess.run(["git", "add", "."], cwd=str(tmp_path), check=True, capture_output=True)
+        subprocess.run(["git", "commit", "-m", "init"], cwd=str(tmp_path), check=True, capture_output=True)
+
+        (tmp_path / ".env").write_text("SECRET=value\n", encoding="utf-8")
+        task = _make_task(forbidden_files=[".env"])
+
+        result = detect_changes(tmp_path, "p1-t1", task_file=task, save_artifact=True)
+
+        assert result.changed_files == [".env"]
+        assert result.forbidden_violations == [".env"]
+        assert any(".env" in warning for warning in result.sensitive_warnings)
+        assert result.diff_artifact_path is not None
+        diff_text = result.diff_artifact_path.read_text(encoding="utf-8")
+        assert ".env" in diff_text
+        assert "+SECRET=value" in diff_text

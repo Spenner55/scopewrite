@@ -155,6 +155,16 @@ def blueprint_generate(
     use_claude: bool = typer.Option(False, "--claude", help="Use Anthropic API generator"),
     use_codex: bool = typer.Option(False, "--codex", help="Use OpenAI Codex generator"),
     use_ollama: bool = typer.Option(False, "--ollama", help="Use local Ollama generator"),
+    codex_model: str | None = typer.Option(
+        None,
+        "--codex-model",
+        help="Override the Codex model for blueprint generation",
+    ),
+    codex_reasoning_effort: str | None = typer.Option(
+        None,
+        "--codex-reasoning-effort",
+        help="Override Codex reasoning effort: minimal, low, medium, high, xhigh",
+    ),
 ) -> None:
     """Generate all blueprint documents using the configured generator."""
     flags = [use_claude, use_codex, use_ollama]
@@ -170,7 +180,11 @@ def blueprint_generate(
     elif use_ollama:
         generator = "ollama"
 
-    cmd_blueprint_generate(generator=generator)
+    cmd_blueprint_generate(
+        generator=generator,
+        codex_model=codex_model,
+        codex_reasoning_effort=codex_reasoning_effort,
+    )
 
 
 @blueprint_app.command("list")

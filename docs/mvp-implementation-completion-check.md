@@ -66,17 +66,17 @@ Evidence:
 - `src/scopewrite/commands/validate.py` loads task YAML through `load_task` and resolves validation commands before falling back to config.
 - `tests/test_cli_integration.py::TestValidateRunCLI` covers task-command defaulting, explicit `--cmd` precedence, config fallback, and stopping on failure.
 
-### 3. Audit change detection misses untracked files
+### 3. Audit change detection includes untracked files
 
-The audit detector uses `git diff --name-only HEAD` and `git diff --name-only --cached HEAD`. That covers tracked unstaged changes and staged changes, but not untracked files.
+Status: complete as of 2026-06-09.
+
+The audit detector now includes `git ls-files --others --exclude-standard` in changed-file detection. Untracked paths participate in forbidden-file violations and sensitive-file warnings, appear in `diff_stat`, and are represented in the saved diff artifact through `git diff --no-index` patch content.
 
 Evidence:
 
-- `src/scopewrite/change_detector.py:130` to `src/scopewrite/change_detector.py:157` merges only unstaged diff output and cached diff output.
-
-Impact: a newly created forbidden/sensitive file can be absent from audit artifacts until it is staged or tracked.
-
-Recommended fix: include `git ls-files --others --exclude-standard` in changed file detection and represent untracked content in the audit artifact.
+- `src/scopewrite/change_detector.py` merges staged, unstaged, and untracked paths.
+- `src/scopewrite/change_detector.py` appends untracked-file listings to diff stats and untracked patch content to saved diff artifacts.
+- `tests/test_change_detector.py` covers mocked untracked detection, untracked diff stats/artifacts, and a real git repo with an untracked forbidden/sensitive `.env` file.
 
 ### 4. `audit_before_commit_required` is defined but not enforced for `commit-msg` or `pr-desc`
 
@@ -153,6 +153,6 @@ All major MVP modules and commands now exist, and the nominal safe local flow wo
 
 1. Enforce task-file approval before `sw run task`.
 2. Make `sw validate run <task-id>` use task validation commands by default. Complete.
-3. Include untracked files in audit change detection.
+3. Include untracked files in audit change detection. Complete.
 4. Enforce `audit_before_commit_required` before `commit-msg` and `pr-desc`.
 5. Fix the failing scanner test and lint errors; make `mypy` runnable through project tooling or the active environment.

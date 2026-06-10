@@ -13,11 +13,11 @@ by default. Override per-project in .scopewrite/config.yml or globally in
 """
 
 # Blueprint generation: light doc/planning work → local Ollama
-BLUEPRINT_GENERATOR: str = "ollama"
+BLUEPRINT_GENERATOR: str = "codex"
 BLUEPRINT_ANTHROPIC_MODEL: str = "claude-sonnet-4-6"
 
 # Plan generation: structured YAML reasoning → local Ollama
-PLAN_GENERATOR: str = "ollama"
+PLAN_GENERATOR: str = "codex"
 PLAN_ANTHROPIC_MODEL: str = "claude-sonnet-4-6"
 
 # Task execution: hands-on implementation → Claude Code (Sonnet)

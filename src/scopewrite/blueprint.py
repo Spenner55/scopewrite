@@ -145,6 +145,7 @@ BLUEPRINT_SPECS: list[BlueprintSpec] = [
 _BLUEPRINT_INDEX = {spec.filename: spec for spec in BLUEPRINT_SPECS}
 
 VALID_GENERATORS = frozenset({"anthropic", "claude-code", "codex", "ollama"})
+VALID_CODEX_REASONING_EFFORTS = frozenset({"minimal", "low", "medium", "high", "xhigh"})
 
 
 def _validate_generator(generator: str) -> None:
@@ -153,6 +154,20 @@ def _validate_generator(generator: str) -> None:
             f"Invalid generator {generator!r}. "
             f"Allowed values: {', '.join(sorted(VALID_GENERATORS))}"
         )
+
+
+def validate_codex_reasoning_effort(reasoning_effort: Optional[str]) -> Optional[str]:
+    if reasoning_effort is None:
+        return None
+    normalized = reasoning_effort.strip().lower()
+    if not normalized:
+        return None
+    if normalized not in VALID_CODEX_REASONING_EFFORTS:
+        raise ValueError(
+            f"Invalid Codex reasoning effort {reasoning_effort!r}. "
+            f"Allowed values: {', '.join(sorted(VALID_CODEX_REASONING_EFFORTS))}"
+        )
+    return normalized
 
 
 def load_intake(project_root: Path) -> Optional[IntakeData]:
@@ -219,9 +234,13 @@ def _stream_claude_code(system_prompt: str, user_prompt: str, cmd: str) -> Itera
     from rich.text import Text
 
     full_prompt = f"{system_prompt}\n\n{user_prompt}"
+
+    command = [cmd, "-p", full_prompt]
+    print(f"Running Claude Code CLI: {' '.join(command)}")
+
     try:
         proc = subprocess.Popen(
-            [cmd, "-p", full_prompt],
+            command,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
@@ -250,8 +269,17 @@ def _stream_claude_code(system_prompt: str, user_prompt: str, cmd: str) -> Itera
         raise RuntimeError(f"claude exited {proc.returncode}: {stderr}")
 
 
-def _stream_codex(system_prompt: str, user_prompt: str, cmd: str) -> Iterator[str]:
+def _stream_codex(
+    system_prompt: str,
+    user_prompt: str,
+    cmd: str,
+    model: Optional[str] = None,
+    reasoning_effort: Optional[str] = None,
+) -> Iterator[str]:
     """Run Codex CLI in a temp dir and yield the generated output.md content."""
+    codex_model = model.strip() if model and model.strip() else None
+    codex_reasoning_effort = validate_codex_reasoning_effort(reasoning_effort)
+
     with tempfile.TemporaryDirectory() as tmpdir:
         tmpdir_path = Path(tmpdir)
         instructions = tmpdir_path / "instructions.md"
@@ -259,19 +287,35 @@ def _stream_codex(system_prompt: str, user_prompt: str, cmd: str) -> Iterator[st
 
         instructions.write_text(
             f"CONTEXT:\n{system_prompt}\n\nTASK:\n{user_prompt}\n\n"
-            "Write your complete response as a well-formatted markdown document "
-            "to the file 'output.md' in the current directory.",
+            "Return your complete response as a well-formatted markdown document.",
             encoding="utf-8",
         )
 
         task = (
-            "Read 'instructions.md' and write a complete markdown document "
-            "response to 'output.md'. Follow all instructions exactly."
+            "Read 'instructions.md' and return a complete markdown document response. "
+            "Follow all instructions exactly."
         )
+
+        command = [
+            cmd,
+            "exec",
+            "--skip-git-repo-check",
+            "--sandbox",
+            "workspace-write",
+        ]
+        if codex_model:
+            command += ["--model", codex_model]
+        if codex_reasoning_effort:
+            command += [
+                "-c",
+                f"model_reasoning_effort={json.dumps(codex_reasoning_effort)}",
+            ]
+        command += ["--output-last-message", str(output_file), task]
+        print(f"Running Codex CLI: {' '.join(command)}")
 
         try:
             result = subprocess.run(
-                [cmd, "--full-auto", "-q", task],
+                command,
                 cwd=tmpdir,
                 capture_output=True,
                 text=True,
@@ -285,6 +329,11 @@ def _stream_codex(system_prompt: str, user_prompt: str, cmd: str) -> Iterator[st
 
         if output_file.exists():
             yield output_file.read_text(encoding="utf-8")
+        elif result.returncode != 0:
+            raise RuntimeError(
+                f"codex exited {result.returncode} without writing output.md.\n"
+                f"stderr: {result.stderr[:400]}"
+            )
         elif result.stdout.strip():
             yield result.stdout
         else:
@@ -399,6 +448,8 @@ def stream_blueprint(
     agent_cfg: "Optional[AgentConfig]" = None,
     model: "Optional[str]" = None,
     max_tokens: int = 4096,
+    codex_model: Optional[str] = None,
+    codex_reasoning_effort: Optional[str] = None,
 ) -> Iterator[str]:
     """Dispatch blueprint generation to the configured backend."""
     _validate_generator(generator)
@@ -417,7 +468,13 @@ def stream_blueprint(
     if generator == "claude-code":
         yield from _stream_claude_code(system_prompt, spec.prompt, claude_cmd)
     elif generator == "codex":
-        yield from _stream_codex(system_prompt, spec.prompt, codex_cmd)
+        yield from _stream_codex(
+            system_prompt,
+            spec.prompt,
+            codex_cmd,
+            model=codex_model,
+            reasoning_effort=codex_reasoning_effort,
+        )
     elif generator == "ollama":
         yield from _stream_ollama(system_prompt, spec.prompt, ollama_host, ollama_model)
     else:

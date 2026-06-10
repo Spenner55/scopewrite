@@ -15,6 +15,7 @@ from scopewrite.blueprint import (
     load_intake,
     save_blueprint,
     stream_blueprint,
+    validate_codex_reasoning_effort,
 )
 from scopewrite.commands._helpers import require_project_root
 from scopewrite.config import load_config
@@ -23,7 +24,11 @@ from scopewrite.db.schema import connect
 from scopewrite.state import STATE_DIR
 
 
-def cmd_blueprint_generate(generator: Optional[str] = None) -> None:
+def cmd_blueprint_generate(
+    generator: Optional[str] = None,
+    codex_model: Optional[str] = None,
+    codex_reasoning_effort: Optional[str] = None,
+) -> None:
     """Generate all blueprint documents from intake data using the configured generator."""
     project_root = require_project_root()
 
@@ -34,13 +39,31 @@ def cmd_blueprint_generate(generator: Optional[str] = None) -> None:
 
     cfg = load_config(project_root)
     resolved_generator = generator or cfg.agent.blueprint_generator
-    model = cfg.agent.blueprint_anthropic_model
+    anthropic_model = cfg.agent.blueprint_anthropic_model
     max_tokens = cfg.anthropic.max_tokens
+    resolved_codex_model = codex_model.strip() if codex_model and codex_model.strip() else None
+    try:
+        resolved_codex_reasoning_effort = validate_codex_reasoning_effort(codex_reasoning_effort)
+    except ValueError as exc:
+        c.error(str(exc))
+        raise typer.Exit(1) from exc
+
+    if resolved_generator != "codex" and (resolved_codex_model or resolved_codex_reasoning_effort):
+        c.error(
+            "Codex model and reasoning options are only valid with the Codex generator.\n"
+            "Use --codex, or remove --codex-model/--codex-reasoning-effort."
+        )
+        raise typer.Exit(1)
 
     c.rule(f"Generating Blueprints — {intake.name}")
     c.info(f"Generator: {resolved_generator}")
     if resolved_generator == "anthropic":
-        c.info(f"Model: {model}")
+        c.info(f"Model: {anthropic_model}")
+    elif resolved_generator == "codex":
+        if resolved_codex_model:
+            c.info(f"Model: {resolved_codex_model}")
+        if resolved_codex_reasoning_effort:
+            c.info(f"Reasoning effort: {resolved_codex_reasoning_effort}")
     elif resolved_generator == "ollama":
         c.info(f"Model: {cfg.agent.ollama_model}  Host: {cfg.agent.ollama_host}")
     c.info(f"Stack: {intake.stack_preset}")
@@ -54,7 +77,14 @@ def cmd_blueprint_generate(generator: Optional[str] = None) -> None:
 
         try:
             for chunk in stream_blueprint(
-                spec, intake, generator=resolved_generator, agent_cfg=cfg.agent, model=model, max_tokens=max_tokens
+                spec,
+                intake,
+                generator=resolved_generator,
+                agent_cfg=cfg.agent,
+                model=anthropic_model,
+                max_tokens=max_tokens,
+                codex_model=resolved_codex_model,
+                codex_reasoning_effort=resolved_codex_reasoning_effort,
             ):
                 print(chunk, end="", flush=True)
                 content_parts.append(chunk)
@@ -173,4 +203,4 @@ def cmd_blueprint_approve(name: Optional[str], all_blueprints: bool) -> None:
     console.print()
     c.info(f"{approved_count} blueprint(s) approved.")
     if approved_count == len(BLUEPRINT_SPECS):
-        c.muted("All blueprints approved. Next: run the phase planner (coming soon).")
+        c.muted("All blueprints approved. Next: sw plan generate")

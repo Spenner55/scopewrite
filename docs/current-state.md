@@ -200,6 +200,8 @@ The default generator is local Ollama. CLI flags can override the configured def
 - `--codex` uses the Codex CLI in a temporary directory.
 - `--ollama` uses local Ollama.
 
+For Codex blueprint generation, `--codex-model <model>` passes `--model <model>` to `codex exec`, and `--codex-reasoning-effort <effort>` passes `-c model_reasoning_effort="<effort>"`. Valid reasoning effort values are `minimal`, `low`, `medium`, `high`, and `xhigh`.
+
 Only one generator flag may be provided at a time. Invalid configured generator values fail with a clear error.
 
 `sw blueprint approve` records approved blueprints in SQLite. Planning only reads approved blueprints. When `safety.require_blueprint_approval=false`, generated blueprints are auto-approved.

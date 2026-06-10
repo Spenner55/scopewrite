@@ -1,6 +1,7 @@
 """Blueprint module tests."""
 
 from pathlib import Path
+import subprocess
 from unittest.mock import patch
 
 import pytest
@@ -8,14 +9,17 @@ import yaml
 
 from scopewrite.blueprint import (
     BLUEPRINT_SPECS,
+    VALID_CODEX_REASONING_EFFORTS,
     VALID_GENERATORS,
     BlueprintSpec,
     IntakeData,
     _validate_generator,
+    _stream_codex,
     blueprint_exists,
     load_intake,
     save_blueprint,
     stream_blueprint,
+    validate_codex_reasoning_effort,
 )
 
 
@@ -137,6 +141,20 @@ def test_validate_generator_error_lists_allowed():
         _validate_generator("unknown")
 
 
+def test_codex_reasoning_effort_values_match_codex_docs():
+    assert VALID_CODEX_REASONING_EFFORTS == {"minimal", "low", "medium", "high", "xhigh"}
+
+
+def test_validate_codex_reasoning_effort_accepts_valid_values():
+    assert validate_codex_reasoning_effort("high") == "high"
+    assert validate_codex_reasoning_effort(" XHIGH ") == "xhigh"
+
+
+def test_validate_codex_reasoning_effort_rejects_invalid_value():
+    with pytest.raises(ValueError, match="Invalid Codex reasoning effort"):
+        validate_codex_reasoning_effort("extreme")
+
+
 # --- stream_blueprint uses explicit generator ---
 
 def _make_intake(tmp_path: Path) -> IntakeData:
@@ -177,6 +195,24 @@ def test_stream_blueprint_codex_dispatches(tmp_path):
     assert result == ["ok"]
 
 
+def test_stream_blueprint_codex_threads_model_and_reasoning(tmp_path):
+    intake = _make_intake(tmp_path)
+    spec = _make_spec()
+    with patch("scopewrite.blueprint._stream_codex", return_value=iter(["ok"])) as mock:
+        result = list(
+            stream_blueprint(
+                spec,
+                intake,
+                generator="codex",
+                codex_model="gpt-5.5",
+                codex_reasoning_effort="high",
+            )
+        )
+    assert result == ["ok"]
+    assert mock.call_args.kwargs["model"] == "gpt-5.5"
+    assert mock.call_args.kwargs["reasoning_effort"] == "high"
+
+
 def test_stream_blueprint_anthropic_dispatches(tmp_path):
     intake = _make_intake(tmp_path)
     spec = _make_spec()
@@ -198,6 +234,90 @@ def test_stream_blueprint_anthropic_no_model_raises(tmp_path):
     spec = _make_spec()
     with pytest.raises(RuntimeError, match="No model set"):
         list(stream_blueprint(spec, intake, generator="anthropic"))
+
+
+def test_stream_codex_uses_exec_and_output_last_message(monkeypatch):
+    calls = []
+
+    def fake_run(command, cwd, capture_output, text, timeout):
+        calls.append(
+            {
+                "command": command,
+                "cwd": cwd,
+                "capture_output": capture_output,
+                "text": text,
+                "timeout": timeout,
+            }
+        )
+        Path(cwd, "output.md").write_text("# Product\n", encoding="utf-8")
+        return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
+
+    monkeypatch.setattr("scopewrite.blueprint.subprocess.run", fake_run)
+
+    result = list(_stream_codex("system prompt", "user prompt", "codex"))
+
+    assert result == ["# Product\n"]
+    assert calls[0]["command"][:5] == [
+        "codex",
+        "exec",
+        "--skip-git-repo-check",
+        "--sandbox",
+        "workspace-write",
+    ]
+    assert "--output-last-message" in calls[0]["command"]
+    assert "-q" not in calls[0]["command"]
+    assert calls[0]["capture_output"] is True
+    assert calls[0]["text"] is True
+    assert calls[0]["timeout"] == 180
+
+
+def test_stream_codex_passes_model_and_reasoning_overrides(monkeypatch):
+    calls = []
+
+    def fake_run(command, cwd, capture_output, text, timeout):
+        calls.append(command)
+        Path(cwd, "output.md").write_text("# Product\n", encoding="utf-8")
+        return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
+
+    monkeypatch.setattr("scopewrite.blueprint.subprocess.run", fake_run)
+
+    result = list(
+        _stream_codex(
+            "system prompt",
+            "user prompt",
+            "codex",
+            model="gpt-5.5",
+            reasoning_effort="high",
+        )
+    )
+
+    assert result == ["# Product\n"]
+    assert "--model" in calls[0]
+    assert calls[0][calls[0].index("--model") + 1] == "gpt-5.5"
+    assert "-c" in calls[0]
+    assert calls[0][calls[0].index("-c") + 1] == 'model_reasoning_effort="high"'
+
+
+def test_stream_codex_rejects_invalid_reasoning_effort():
+    with pytest.raises(ValueError, match="Invalid Codex reasoning effort"):
+        list(
+            _stream_codex(
+                "system prompt",
+                "user prompt",
+                "codex",
+                reasoning_effort="extreme",
+            )
+        )
+
+
+def test_stream_codex_nonzero_without_output_raises(monkeypatch):
+    def fake_run(command, cwd, capture_output, text, timeout):
+        return subprocess.CompletedProcess(command, 2, stdout="help text", stderr="bad flag")
+
+    monkeypatch.setattr("scopewrite.blueprint.subprocess.run", fake_run)
+
+    with pytest.raises(RuntimeError, match="codex exited 2"):
+        list(_stream_codex("system prompt", "user prompt", "codex"))
 
 
 # --- Task 6: intake.yml shape validation ---
