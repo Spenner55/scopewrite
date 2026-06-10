@@ -1,5 +1,7 @@
 # ScopeWrite
 
+[![CI](https://github.com/Spenner55/scopewrite/actions/workflows/ci.yml/badge.svg)](https://github.com/Spenner55/scopewrite/actions/workflows/ci.yml)
+
 ScopeWrite is a local-first CLI foreman for planning, scaffolding, running, validating, auditing, and committing AI-assisted SaaS demo work.
 
 It stores project state in the repo it manages, keeps human-readable planning artifacts on disk, and puts approval gates around the parts of the workflow that can change code or create commits.
