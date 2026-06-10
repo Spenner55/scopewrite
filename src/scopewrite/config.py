@@ -37,7 +37,10 @@ class AgentConfig(BaseModel):
     plan_anthropic_model: str = PLAN_ANTHROPIC_MODEL
     run_claude_model: str = RUN_CLAUDE_MODEL
 
-    # Permission mode for Claude Code (acceptEdits | auto | bypassPermissions)
+    # Model passed to the Codex run adapter (None = Codex CLI default)
+    run_codex_model: Optional[str] = None
+
+    # Permission mode for Claude Code (default | plan | acceptEdits | bypassPermissions)
     claude_permission_mode: str = "acceptEdits"
 
     # Optional run timeout in seconds; None means no timeout

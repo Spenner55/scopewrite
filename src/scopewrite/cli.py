@@ -346,7 +346,7 @@ def run_task_cmd(
     permission_mode: str = typer.Option(
         None,
         "--permission-mode",
-        help="Claude permission mode: acceptEdits | auto | bypassPermissions",
+        help="Claude permission mode: default | plan | acceptEdits | bypassPermissions",
     ),
     allow_dirty: bool = typer.Option(
         False,
@@ -366,7 +366,7 @@ def run_next_cmd(
     permission_mode: str = typer.Option(
         None,
         "--permission-mode",
-        help="Claude permission mode: acceptEdits | auto | bypassPermissions",
+        help="Claude permission mode: default | plan | acceptEdits | bypassPermissions",
     ),
     allow_dirty: bool = typer.Option(
         False,

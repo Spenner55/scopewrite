@@ -116,6 +116,17 @@ class TestClaudeCodeAdapter:
         cmd = adapter.build_command("prompt", Path("/tmp"))
         assert "--model" not in cmd
 
+    def test_build_command_passes_permission_mode(self):
+        adapter = ClaudeCodeAdapter()
+        cmd = adapter.build_command("prompt", Path("/tmp"), permission_mode="acceptEdits")
+        assert cmd[cmd.index("--permission-mode") + 1] == "acceptEdits"
+
+    def test_build_command_maps_auto_alias_to_default(self):
+        adapter = ClaudeCodeAdapter()
+        cmd = adapter.build_command("prompt", Path("/tmp"), permission_mode="auto")
+        assert cmd[cmd.index("--permission-mode") + 1] == "default"
+        assert "auto" not in cmd
+
     def test_check_available_uses_configured_cmd(self):
         adapter = ClaudeCodeAdapter(cmd="/custom/claude")
         with patch("subprocess.run") as mock_run:
@@ -164,9 +175,13 @@ class TestGetAdapter:
 
 class TestValidPermissionModes:
     def test_contains_expected_modes(self):
+        assert "default" in VALID_PERMISSION_MODES
+        assert "plan" in VALID_PERMISSION_MODES
         assert "acceptEdits" in VALID_PERMISSION_MODES
-        assert "auto" in VALID_PERMISSION_MODES
         assert "bypassPermissions" in VALID_PERMISSION_MODES
+
+    def test_keeps_auto_alias_for_backward_compat(self):
+        assert "auto" in VALID_PERMISSION_MODES
 
     def test_does_not_contain_invalid(self):
         assert "foobar" not in VALID_PERMISSION_MODES
@@ -816,17 +831,47 @@ class TestCodexAdapter:
     def test_name(self):
         assert CodexAdapter().name == "codex"
 
-    def test_build_command_includes_prompt(self):
+    def test_build_command_uses_codex_exec(self):
         adapter = CodexAdapter()
         cmd = adapter.build_command("do the thing", Path("/tmp/proj"))
         assert cmd[0] == "codex"
-        assert "do the thing" in cmd
+        assert cmd[1] == "exec"
+        assert "--skip-git-repo-check" in cmd
+        assert cmd[-1] == "do the thing"
 
-    def test_build_command_includes_approval_policy(self):
+    def test_build_command_accept_edits_uses_workspace_write(self):
         adapter = CodexAdapter()
+        cmd = adapter.build_command("prompt", Path("/tmp"), permission_mode="acceptEdits")
+        assert cmd[cmd.index("--sandbox") + 1] == "workspace-write"
+        assert "approval_policy=on-request" not in cmd
+        assert "--dangerously-bypass-approvals-and-sandbox" not in cmd
+
+    def test_build_command_default_mode_requests_approval(self):
+        adapter = CodexAdapter()
+        cmd = adapter.build_command("prompt", Path("/tmp"), permission_mode="default")
+        assert cmd[cmd.index("--sandbox") + 1] == "workspace-write"
+        assert "approval_policy=on-request" in cmd
+
+    def test_build_command_auto_alias_requests_approval(self):
+        adapter = CodexAdapter()
+        cmd = adapter.build_command("prompt", Path("/tmp"), permission_mode="auto")
+        assert "approval_policy=on-request" in cmd
+
+    def test_build_command_bypass_skips_sandbox(self):
+        adapter = CodexAdapter()
+        cmd = adapter.build_command("prompt", Path("/tmp"), permission_mode="bypassPermissions")
+        assert "--dangerously-bypass-approvals-and-sandbox" in cmd
+        assert "--sandbox" not in cmd
+
+    def test_build_command_includes_model(self):
+        adapter = CodexAdapter(model="gpt-5.5")
         cmd = adapter.build_command("prompt", Path("/tmp"))
-        assert "--approval-policy" in cmd
-        assert "on-failure" in cmd
+        assert cmd[cmd.index("--model") + 1] == "gpt-5.5"
+
+    def test_build_command_no_model_flag_when_none(self):
+        adapter = CodexAdapter(model=None)
+        cmd = adapter.build_command("prompt", Path("/tmp"))
+        assert "--model" not in cmd
 
     def test_build_command_no_full_auto(self):
         adapter = CodexAdapter()
@@ -864,6 +909,11 @@ class TestGetAdapterCodex:
         adapter = _get_adapter("codex", codex_cmd="/usr/local/bin/codex")
         assert isinstance(adapter, CodexAdapter)
         assert adapter.cmd == "/usr/local/bin/codex"
+
+    def test_codex_model_threaded_through(self):
+        adapter = _get_adapter("codex", codex_model="gpt-5.5")
+        assert isinstance(adapter, CodexAdapter)
+        assert adapter.model == "gpt-5.5"
 
     def test_codex_in_valid_adapters(self):
         from scopewrite.runner import VALID_ADAPTERS

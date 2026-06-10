@@ -41,7 +41,17 @@ class AgentAdapter(Protocol):
     def build_command(self, prompt: str, cwd: Path, permission_mode: str = "acceptEdits") -> list[str]: ...
 
 
-VALID_PERMISSION_MODES = frozenset({"acceptEdits", "auto", "bypassPermissions"})
+# Claude Code permission modes accepted by the current CLI, plus the legacy
+# "auto" alias (kept for backward compatibility — it maps to "default").
+VALID_PERMISSION_MODES = frozenset(
+    {"default", "plan", "acceptEdits", "bypassPermissions", "auto"}
+)
+_PERMISSION_MODE_ALIASES = {"auto": "default"}
+
+
+def _normalize_permission_mode(permission_mode: str) -> str:
+    """Resolve legacy permission-mode aliases to the canonical CLI value."""
+    return _PERMISSION_MODE_ALIASES.get(permission_mode, permission_mode)
 
 
 class ClaudeCodeAdapter:
@@ -63,7 +73,8 @@ class ClaudeCodeAdapter:
             return False
 
     def build_command(self, prompt: str, cwd: Path, permission_mode: str = "acceptEdits") -> list[str]:
-        cmd = [self.cmd, "-p", "--output-format", "stream-json", "--permission-mode", permission_mode]
+        mode = _normalize_permission_mode(permission_mode)
+        cmd = [self.cmd, "-p", "--output-format", "stream-json", "--permission-mode", mode]
         if self.model:
             cmd += ["--model", self.model]
         cmd.append(prompt)
@@ -73,8 +84,9 @@ class ClaudeCodeAdapter:
 class CodexAdapter:
     name = "codex"
 
-    def __init__(self, cmd: str = "codex") -> None:
+    def __init__(self, cmd: str = "codex", model: Optional[str] = None) -> None:
         self.cmd = cmd
+        self.model = model
 
     def check_available(self) -> bool:
         try:
@@ -88,9 +100,23 @@ class CodexAdapter:
             return False
 
     def build_command(self, prompt: str, cwd: Path, permission_mode: str = "acceptEdits") -> list[str]:
-        # Use --approval-policy=on-failure to request approval before executing commands
-        # without defaulting to full-auto mode.
-        return [self.cmd, "--approval-policy", "on-failure", "--quiet", prompt]
+        # Align with the `codex exec` invocation used for blueprint/plan generation.
+        # Map ScopeWrite permission modes onto Codex sandbox/approval settings:
+        #   bypassPermissions -> skip all sandboxing and approvals
+        #   acceptEdits       -> workspace-write sandbox, no per-command approval
+        #   default/plan      -> workspace-write sandbox, model asks on risky commands
+        mode = _normalize_permission_mode(permission_mode)
+        cmd = [self.cmd, "exec", "--skip-git-repo-check"]
+        if mode == "bypassPermissions":
+            cmd.append("--dangerously-bypass-approvals-and-sandbox")
+        else:
+            cmd += ["--sandbox", "workspace-write"]
+            if mode != "acceptEdits":
+                cmd += ["-c", "approval_policy=on-request"]
+        if self.model:
+            cmd += ["--model", self.model]
+        cmd.append(prompt)
+        return cmd
 
 
 def _summarize_tool_input(input_dict: dict[str, Any]) -> str:
@@ -206,13 +232,14 @@ def _get_adapter(
     cmd: str = "claude",
     model: Optional[str] = None,
     codex_cmd: str = "codex",
+    codex_model: Optional[str] = None,
 ) -> AgentAdapter:
     if adapter_name not in VALID_ADAPTERS:
         raise RuntimeError(
             f"Unknown agent adapter '{adapter_name}'. Available: {', '.join(sorted(VALID_ADAPTERS))}"
         )
     if adapter_name == "codex":
-        return CodexAdapter(cmd=codex_cmd)
+        return CodexAdapter(cmd=codex_cmd, model=codex_model)
     if adapter_name == "fake":
         return FakeAdapter()
     if adapter_name == "manual":
@@ -396,6 +423,7 @@ def run_task(
     claude_code_cmd: str = "claude",
     codex_cmd: str = "codex",
     model: Optional[str] = None,
+    codex_model: Optional[str] = None,
     timeout_seconds: Optional[int] = None,
     transcript_max_bytes: int = 5_000_000,
     bridge_enabled: bool = True,
@@ -456,7 +484,13 @@ def run_task(
     if prompt is None:
         raise RuntimeError(f"Prompt file missing: {prompt_path}")
 
-    adapter = _get_adapter(adapter_name, cmd=claude_code_cmd, model=model, codex_cmd=codex_cmd)
+    adapter = _get_adapter(
+        adapter_name,
+        cmd=claude_code_cmd,
+        model=model,
+        codex_cmd=codex_cmd,
+        codex_model=codex_model,
+    )
     if adapter_name not in SYNTHETIC_ADAPTERS and not adapter.check_available():
         sys.stdout.write(
             f"\nWARNING: Agent '{adapter_name}' not found. Falling back to manual prompt export.\n"
