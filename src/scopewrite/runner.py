@@ -431,7 +431,8 @@ def run_task(
     if not _task_exists(project_root, task_id):
         raise RuntimeError(
             f"Task '{task_id}' not found in the database. "
-            "Ensure a plan has been saved and approved."
+            "Ensure a plan has been saved and approved "
+            "(scoped plans: sw plan approve --plan .scopewrite/plans/<name>.yml)."
         )
 
     if require_task_approval:

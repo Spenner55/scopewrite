@@ -9,7 +9,7 @@ It stores project state in the repo it manages, keeps human-readable planning ar
 - Creates new demo applications from stack presets.
 - Initializes ScopeWrite state in an existing repository.
 - Generates product and technical blueprints from an app idea.
-- Turns approved blueprints into an implementation plan.
+- Turns approved blueprints into an implementation plan, or a scoped plan from a single blueprint.
 - Creates first-class task YAML files and task prompts.
 - Runs tasks through agent adapters such as Claude Code, Codex, manual export, or a fake offline adapter.
 - Records transcripts, validation results, audit reports, lifecycle history, commit messages, and PR descriptions.
@@ -130,6 +130,23 @@ sw plan approve
 ```
 
 The plan is written to `.scopewrite/plan.yml` and persisted into the local SQLite state database.
+
+#### Scoped Plans From A Single Blueprint
+
+You can also plan a slice of work from one blueprint without touching the main plan. This is useful in an existing project where several blueprints are already approved and you only want to plan and execute the work described by one of them.
+
+```bash
+sw plan generate --blueprint product.md
+sw plan approve --plan .scopewrite/plans/product.yml
+sw task create --plan .scopewrite/plans/product.yml
+sw prompts generate --plan .scopewrite/plans/product.yml
+```
+
+Scoped plans are written to `.scopewrite/plans/<slug>.yml` and leave `.scopewrite/plan.yml` untouched. Each scoped plan records the blueprint it came from, and its phase and task IDs are prefixed with the blueprint slug (for example `product-p1-t1`) so they never collide with the main plan's tasks or prompts.
+
+Prompts generated with `--plan` include only the source blueprint as context, not every approved blueprint. Anywhere `--plan` is accepted, you can pass the full path, `product.yml`, or just `product`.
+
+Approving a scoped plan syncs its phases and tasks into the state database, so scoped tasks work with `sw run task`, `sw run next`, branching, validation, audit, and commit flows exactly like main-plan tasks. `sw plan list` shows the main plan and all scoped plans, and regenerating the main plan does not remove scoped plan state.
 
 ### 3. Create And Approve Task Files
 
@@ -310,6 +327,7 @@ ScopeWrite stores local state in `.scopewrite/`:
   plan.yml
   state.db
   blueprints/
+  plans/
   tasks/
   prompts/
   runs/

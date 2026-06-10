@@ -11,17 +11,20 @@ from scopewrite import console as c
 from scopewrite.commands._helpers import require_project_root
 from scopewrite.config import load_config
 from scopewrite.console import console
-from scopewrite.planner import is_plan_approved
+from scopewrite.planner import has_approved_scoped_plan, is_plan_approved
 from scopewrite.runner import VALID_ADAPTERS, find_next_task, list_runs, run_task
 
 
 def _require_approved_plan(project_root: Path) -> None:
-    if not is_plan_approved(project_root):
-        c.error(
-            "Plan is not approved yet.\n"
-            "Approve it first:  sw plan approve"
-        )
-        raise typer.Exit(1)
+    """Require the main plan or at least one approved scoped plan."""
+    if is_plan_approved(project_root) or has_approved_scoped_plan(project_root):
+        return
+    c.error(
+        "No approved plan found.\n"
+        "Approve the main plan:  sw plan approve\n"
+        "Or a scoped plan:       sw plan approve --plan .scopewrite/plans/<name>.yml"
+    )
+    raise typer.Exit(1)
 
 
 _HEADLESS_SAFE_MODES = {"acceptEdits", "auto", "bypassPermissions"}

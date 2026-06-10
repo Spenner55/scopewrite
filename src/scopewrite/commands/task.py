@@ -10,7 +10,12 @@ import yaml
 from scopewrite import console as c
 from scopewrite.commands._helpers import require_project_root
 from scopewrite.console import console
-from scopewrite.planner import is_plan_approved, load_plan
+from scopewrite.planner import (
+    is_plan_approved,
+    load_plan,
+    load_scoped_plan,
+    resolve_scoped_plan_path,
+)
 from scopewrite.scanner import load_scan_result
 from scopewrite.tasks import (
     approve_task,
@@ -21,22 +26,43 @@ from scopewrite.tasks import (
 )
 
 
-def cmd_task_create(task_id: Optional[str] = None) -> None:
-    """Create task YAML files from the approved plan."""
+def cmd_task_create(task_id: Optional[str] = None, plan: Optional[str] = None) -> None:
+    """Create task YAML files from the approved plan (or a scoped plan via --plan)."""
     project_root = require_project_root()
 
-    if not is_plan_approved(project_root):
-        c.error(
-            "No approved plan found.\n"
-            "Generate a plan first:  sw plan generate\n"
-            "Then approve it:        sw plan approve"
-        )
-        raise typer.Exit(1)
+    if plan:
+        try:
+            plan_path = resolve_scoped_plan_path(project_root, plan)
+            scoped = load_scoped_plan(plan_path)
+        except (FileNotFoundError, ValueError) as exc:
+            c.error(str(exc))
+            raise typer.Exit(1) from exc
 
-    phases = load_plan(project_root)
-    if not phases:
-        c.error("Plan is empty. Run 'sw plan generate' first.")
-        raise typer.Exit(1)
+        if not scoped.approved:
+            rel = plan_path.relative_to(project_root)
+            c.error(
+                f"Scoped plan '{rel}' is not approved yet.\n"
+                f"Approve it first:  sw plan approve --plan {rel}"
+            )
+            raise typer.Exit(1)
+
+        phases = scoped.phases
+        if not phases:
+            c.error(f"Scoped plan '{plan_path.name}' is empty.")
+            raise typer.Exit(1)
+    else:
+        if not is_plan_approved(project_root):
+            c.error(
+                "No approved plan found.\n"
+                "Generate a plan first:  sw plan generate\n"
+                "Then approve it:        sw plan approve"
+            )
+            raise typer.Exit(1)
+
+        phases = load_plan(project_root)
+        if not phases:
+            c.error("Plan is empty. Run 'sw plan generate' first.")
+            raise typer.Exit(1)
 
     if task_id:
         all_ids = {t.id for ph in phases for t in ph.tasks}

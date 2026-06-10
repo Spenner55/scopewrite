@@ -13,11 +13,18 @@ from scopewrite.config import load_config
 from scopewrite.console import console
 from scopewrite.planner import (
     approve_plan,
+    approve_scoped_plan,
+    blueprint_slug,
     is_plan_approved,
+    list_scoped_plans,
     load_approved_blueprints,
     load_plan,
+    load_single_blueprint,
     parse_plan,
+    prefix_plan_ids,
+    resolve_scoped_plan_path,
     save_plan,
+    save_scoped_plan,
     stream_plan,
 )
 from scopewrite.commands._helpers import require_project_root
@@ -25,31 +32,46 @@ from scopewrite.git_utils import git_commit_paths_if_changed
 from scopewrite.state import STATE_DIR
 
 
-def cmd_plan_generate(generator: Optional[str] = None) -> None:
-    """Generate an implementation plan from approved blueprints."""
+def cmd_plan_generate(generator: Optional[str] = None, blueprint: Optional[str] = None) -> None:
+    """Generate an implementation plan from approved blueprints.
+
+    When blueprint is given, generate a scoped plan from that single blueprint
+    and write it to .scopewrite/plans/<slug>.yml, leaving plan.yml untouched.
+    """
     project_root = require_project_root()
 
-    blueprints = load_approved_blueprints(project_root)
-    if not blueprints:
-        c.error(
-            "No approved blueprints found.\n"
-            "Generate blueprints first:  sw blueprint generate\n"
-            "Then approve them:          sw blueprint approve --all"
-        )
-        raise typer.Exit(1)
+    if blueprint:
+        try:
+            blueprints = load_single_blueprint(project_root, blueprint)
+        except FileNotFoundError as exc:
+            c.error(str(exc))
+            raise typer.Exit(1) from exc
+    else:
+        blueprints = load_approved_blueprints(project_root)
+        if not blueprints:
+            c.error(
+                "No approved blueprints found.\n"
+                "Generate blueprints first:  sw blueprint generate\n"
+                "Then approve them:          sw blueprint approve --all"
+            )
+            raise typer.Exit(1)
 
     cfg = load_config(project_root)
     resolved_generator = generator or cfg.agent.plan_generator
 
-    total = len(BLUEPRINT_SPECS)
-    approved = len(blueprints)
-    c.rule("Generating Implementation Plan")
+    if blueprint:
+        c.rule(f"Generating Scoped Plan: {blueprint}")
+    else:
+        c.rule("Generating Implementation Plan")
     c.info(f"Generator: {resolved_generator}")
     if resolved_generator == "anthropic":
         c.info(f"Model: {cfg.agent.plan_anthropic_model}")
     elif resolved_generator == "ollama":
         c.info(f"Model: {cfg.agent.ollama_model}  Host: {cfg.agent.ollama_host}")
-    c.info(f"Blueprints: {approved}/{total} approved")
+    if blueprint:
+        c.info(f"Blueprint: {blueprint} (scoped)")
+    else:
+        c.info(f"Blueprints: {len(blueprints)}/{len(BLUEPRINT_SPECS)} approved")
     console.print()
 
     model = cfg.agent.plan_anthropic_model if resolved_generator == "anthropic" else None
@@ -82,7 +104,15 @@ def cmd_plan_generate(generator: Optional[str] = None) -> None:
         (project_root / STATE_DIR / "plan-raw.txt").write_text(raw_yaml, encoding="utf-8")
         raise typer.Exit(1) from exc
 
-    plan_path = save_plan(project_root, phases)
+    auto_approve = not cfg.safety.require_task_approval
+
+    if blueprint:
+        phases = prefix_plan_ids(phases, blueprint_slug(blueprint))
+        plan_path = save_scoped_plan(
+            project_root, phases, source_blueprint=blueprint, approved=auto_approve
+        )
+    else:
+        plan_path = save_plan(project_root, phases)
     console.print()
 
     c.rule("Plan Summary")
@@ -96,7 +126,15 @@ def cmd_plan_generate(generator: Optional[str] = None) -> None:
             console.print(f"       [dim]{task.id}[/dim]  {task.title}")
     console.print()
 
-    if not cfg.safety.require_task_approval:
+    rel_plan = plan_path.relative_to(project_root)
+    if blueprint:
+        if auto_approve:
+            c.success("Scoped plan auto-approved (require_task_approval=false).")
+            c.muted(f"Next: sw task create --plan {rel_plan}")
+        else:
+            c.muted("Review the scoped plan, then run:")
+            c.muted(f"  sw plan approve --plan {rel_plan}")
+    elif auto_approve:
         approve_plan(project_root)
         c.success("Plan auto-approved (require_task_approval=false).")
         c.muted("Next: sw run next  to start the first task.")
@@ -106,29 +144,59 @@ def cmd_plan_generate(generator: Optional[str] = None) -> None:
 
 
 def cmd_plan_list() -> None:
-    """List phases and tasks with their current status."""
+    """List phases and tasks with their current status, including scoped plans."""
     project_root = require_project_root()
 
     phases = load_plan(project_root)
-    if phases is None:
+    scoped_plans = list_scoped_plans(project_root)
+    if phases is None and not scoped_plans:
         c.muted("No plan found. Run 'sw plan generate' first.")
         return
 
-    approved = is_plan_approved(project_root)
-    status_label = "[green]approved[/green]" if approved else "[yellow]pending approval[/yellow]"
-    c.rule(f"Implementation Plan  ({status_label})")
-    console.print()
-
-    for ph in phases:
-        console.print(f"[bold cyan]{ph.id}[/bold cyan]  [bold]{ph.title}[/bold]")
-        for task in ph.tasks:
-            console.print(f"  [dim]{task.id}[/dim]  {task.title}")
+    if phases is not None:
+        approved = is_plan_approved(project_root)
+        status_label = "[green]approved[/green]" if approved else "[yellow]pending approval[/yellow]"
+        c.rule(f"Implementation Plan  ({status_label})")
         console.print()
 
+        for ph in phases:
+            console.print(f"[bold cyan]{ph.id}[/bold cyan]  [bold]{ph.title}[/bold]")
+            for task in ph.tasks:
+                console.print(f"  [dim]{task.id}[/dim]  {task.title}")
+            console.print()
 
-def cmd_plan_approve() -> None:
-    """Approve the generated plan to unlock agent execution."""
+    for scoped in scoped_plans:
+        status_label = (
+            "[green]approved[/green]" if scoped.approved else "[yellow]pending approval[/yellow]"
+        )
+        source = f", blueprint: {scoped.source_blueprint}" if scoped.source_blueprint else ""
+        c.rule(f"Scoped Plan: {scoped.path.name}  ({status_label}{source})")
+        console.print()
+        for ph in scoped.phases:
+            console.print(f"[bold cyan]{ph.id}[/bold cyan]  [bold]{ph.title}[/bold]")
+            for task in ph.tasks:
+                console.print(f"  [dim]{task.id}[/dim]  {task.title}")
+            console.print()
+
+
+def cmd_plan_approve(plan: Optional[str] = None) -> None:
+    """Approve the generated plan (or a scoped plan via --plan) to unlock agent execution."""
     project_root = require_project_root()
+
+    if plan:
+        try:
+            plan_path = resolve_scoped_plan_path(project_root, plan)
+            scoped = approve_scoped_plan(project_root, plan_path)
+        except (FileNotFoundError, ValueError) as exc:
+            c.error(str(exc))
+            raise typer.Exit(1) from exc
+
+        task_total = sum(len(ph.tasks) for ph in scoped.phases)
+        rel = plan_path.relative_to(project_root)
+        c.success(f"Scoped plan approved — {len(scoped.phases)} phases, {task_total} tasks ready.")
+        _auto_commit(project_root, f"Scoped plan added: {rel.name}", [str(rel)])
+        c.muted(f"Next: sw task create --plan {rel}")
+        return
 
     if is_plan_approved(project_root):
         c.warn("Plan is already approved.")

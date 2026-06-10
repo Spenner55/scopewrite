@@ -218,15 +218,27 @@ def load_task_prompt(project_root: Path, phase_id: str, task_id: str) -> Optiona
     return prompt_file.read_text(encoding="utf-8")
 
 
-def generate_prompt_for_task_id(project_root: Path, task_id: str) -> Path:
-    """Generate and save the prompt for a single task by ID. Returns the written path."""
+def generate_prompt_for_task_id(
+    project_root: Path,
+    task_id: str,
+    phases: Optional[list[PlanPhase]] = None,
+    blueprints: Optional[dict[str, str]] = None,
+) -> Path:
+    """Generate and save the prompt for a single task by ID. Returns the written path.
+
+    Pass phases/blueprints explicitly to scope prompt context (e.g. to a scoped
+    plan and its source blueprint); otherwise the main plan and all approved
+    blueprints are used.
+    """
     from scopewrite.tasks import load_task
 
-    phases = load_plan(project_root)
+    if phases is None:
+        phases = load_plan(project_root)
     if not phases:
         raise RuntimeError("No plan found. Run 'sw plan generate' first.")
 
-    blueprints = load_approved_blueprints(project_root)
+    if blueprints is None:
+        blueprints = load_approved_blueprints(project_root)
     task_file = load_task(project_root, task_id)
 
     if task_file is not None:
@@ -242,19 +254,26 @@ def generate_prompt_for_task_id(project_root: Path, task_id: str) -> Path:
     raise ValueError(f"Task '{task_id}' not found in plan.")
 
 
-def generate_all_prompts(project_root: Path) -> list[Path]:
+def generate_all_prompts(
+    project_root: Path,
+    phases: Optional[list[PlanPhase]] = None,
+    blueprints: Optional[dict[str, str]] = None,
+) -> list[Path]:
     """Generate prompt files for every task in the approved plan.
 
     Uses first-class TaskFile data when available; falls back to PlanTask title otherwise.
-    Returns list of written paths.
+    Returns list of written paths. Pass phases/blueprints explicitly to scope
+    generation to a scoped plan and its source blueprint.
     """
     from scopewrite.tasks import load_task
 
-    phases = load_plan(project_root)
+    if phases is None:
+        phases = load_plan(project_root)
     if not phases:
         raise RuntimeError("No plan found. Run 'sw plan generate' first.")
 
-    blueprints = load_approved_blueprints(project_root)
+    if blueprints is None:
+        blueprints = load_approved_blueprints(project_root)
 
     written: list[Path] = []
     for phase in phases:

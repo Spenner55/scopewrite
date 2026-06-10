@@ -207,6 +207,13 @@ def plan_generate(
     use_claude: bool = typer.Option(False, "--claude", help="Use Anthropic API generator"),
     use_codex: bool = typer.Option(False, "--codex", help="Use OpenAI Codex generator"),
     use_ollama: bool = typer.Option(False, "--ollama", help="Use local Ollama generator"),
+    blueprint: str = typer.Option(
+        None,
+        "--blueprint",
+        "-b",
+        help="Generate a scoped plan from a single blueprint (e.g. product.md). "
+        "Written to .scopewrite/plans/<slug>.yml; plan.yml is left untouched.",
+    ),
 ) -> None:
     """Generate an implementation plan from approved blueprints."""
     flags = [use_claude, use_codex, use_ollama]
@@ -222,7 +229,7 @@ def plan_generate(
     elif use_ollama:
         generator = "ollama"
 
-    cmd_plan_generate(generator=generator)
+    cmd_plan_generate(generator=generator, blueprint=blueprint)
 
 
 @plan_app.command("list")
@@ -232,17 +239,28 @@ def plan_list() -> None:
 
 
 @plan_app.command("approve")
-def plan_approve() -> None:
-    """Approve the plan to unlock agent execution."""
-    cmd_plan_approve()
+def plan_approve(
+    plan: str = typer.Option(
+        None,
+        "--plan",
+        help="Approve a scoped plan instead (e.g. .scopewrite/plans/product.yml)",
+    ),
+) -> None:
+    """Approve the plan (or a scoped plan) to unlock agent execution."""
+    cmd_plan_approve(plan=plan)
 
 
 @task_app.command("create")
 def task_create(
     task_id: str = typer.Argument(None, help="Single task ID to create (e.g. p1-t1). Omit to create all."),
+    plan: str = typer.Option(
+        None,
+        "--plan",
+        help="Create tasks from a scoped plan (e.g. .scopewrite/plans/product.yml)",
+    ),
 ) -> None:
-    """Create task YAML files from the approved plan."""
-    cmd_task_create(task_id)
+    """Create task YAML files from the approved plan (or a scoped plan)."""
+    cmd_task_create(task_id, plan=plan)
 
 
 @task_app.command("list")
@@ -270,9 +288,14 @@ def task_approve(
 @prompts_app.command("generate")
 def prompts_generate(
     task_id: str = typer.Argument(None, help="Task ID to generate (omit for all)"),
+    plan: str = typer.Option(
+        None,
+        "--plan",
+        help="Generate prompts from a scoped plan, using only its source blueprint",
+    ),
 ) -> None:
     """Generate per-task prompt files from task YAML (or plan fallback)."""
-    cmd_prompts_generate(task_id)
+    cmd_prompts_generate(task_id, plan=plan)
 
 
 @prompts_app.command("list")
@@ -292,9 +315,14 @@ def prompts_show(
 @prompt_app.command("generate")
 def prompt_generate(
     task_id: str = typer.Argument(None, help="Task ID to generate (omit for all)"),
+    plan: str = typer.Option(
+        None,
+        "--plan",
+        help="Generate prompts from a scoped plan, using only its source blueprint",
+    ),
 ) -> None:
     """Generate per-task prompt files from task YAML (or plan fallback)."""
-    cmd_prompts_generate(task_id)
+    cmd_prompts_generate(task_id, plan=plan)
 
 
 @prompt_app.command("list")

@@ -39,6 +39,17 @@ class PlanPhase:
     tasks: list[PlanTask] = field(default_factory=list)
 
 
+@dataclass
+class ScopedPlan:
+    path: Path
+    phases: list[PlanPhase]
+    source_blueprint: Optional[str] = None
+    approved: bool = False
+
+
+PLANS_SUBDIR = "plans"
+
+
 _PLAN_PROMPT = """\
 Using the project blueprints below, produce an implementation plan as YAML.
 
@@ -91,6 +102,197 @@ def load_approved_blueprints(project_root: Path) -> dict[str, str]:
         if bp_file.exists():
             result[fname] = bp_file.read_text(encoding="utf-8")
     return result
+
+
+def load_single_blueprint(project_root: Path, filename: str) -> dict[str, str]:
+    """Return {filename: content} for one blueprint in .scopewrite/blueprints/.
+
+    Raises FileNotFoundError if the blueprint file does not exist.
+    """
+    bp_dir = project_root / STATE_DIR / "blueprints"
+    bp_file = bp_dir / filename
+    if not bp_file.is_file():
+        available = sorted(p.name for p in bp_dir.glob("*.md")) if bp_dir.exists() else []
+        hint = f" Available: {', '.join(available)}" if available else ""
+        raise FileNotFoundError(f"Blueprint '{filename}' not found in {bp_dir}.{hint}")
+    return {filename: bp_file.read_text(encoding="utf-8")}
+
+
+def blueprint_slug(filename: str) -> str:
+    """Derive a filesystem/id-safe slug from a blueprint filename (product.md → product)."""
+    stem = Path(filename).stem.lower()
+    slug = re.sub(r"[^a-z0-9]+", "-", stem).strip("-")
+    if not slug:
+        raise ValueError(f"Cannot derive a slug from blueprint filename {filename!r}.")
+    return slug
+
+
+def plans_dir(project_root: Path) -> Path:
+    return project_root / STATE_DIR / PLANS_SUBDIR
+
+
+def scoped_plan_path(project_root: Path, slug: str) -> Path:
+    return plans_dir(project_root) / f"{slug}.yml"
+
+
+def prefix_plan_ids(phases: list[PlanPhase], slug: str) -> list[PlanPhase]:
+    """Return a copy of phases with phase/task ids prefixed by the scope slug.
+
+    Keeps scoped task ids (e.g. product-p1-t1) from colliding with the main
+    plan's ids in .scopewrite/tasks/ and .scopewrite/prompts/.
+    """
+    prefixed: list[PlanPhase] = []
+    for ph in phases:
+        prefixed.append(
+            PlanPhase(
+                id=f"{slug}-{ph.id}",
+                title=ph.title,
+                tasks=[PlanTask(id=f"{slug}-{t.id}", title=t.title) for t in ph.tasks],
+            )
+        )
+    return prefixed
+
+
+def save_scoped_plan(
+    project_root: Path,
+    phases: list[PlanPhase],
+    source_blueprint: str,
+    approved: bool = False,
+) -> Path:
+    """Write a scoped plan to .scopewrite/plans/<slug>.yml. Does not touch plan.yml or the DB."""
+    slug = blueprint_slug(source_blueprint)
+    path = scoped_plan_path(project_root, slug)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    data = {
+        "approved": approved,
+        "source_blueprint": source_blueprint,
+        "phases": [
+            {
+                "id": ph.id,
+                "title": ph.title,
+                "tasks": [{"id": t.id, "title": t.title} for t in ph.tasks],
+            }
+            for ph in phases
+        ],
+    }
+    path.write_text(yaml.dump(data, default_flow_style=False, sort_keys=False), encoding="utf-8")
+    return path
+
+
+def resolve_scoped_plan_path(project_root: Path, plan_arg: str) -> Path:
+    """Resolve a --plan argument to a scoped plan file.
+
+    Accepts an absolute path, a path relative to the project root, or a bare
+    name resolved in .scopewrite/plans/ (with or without the .yml suffix).
+    """
+    p = Path(plan_arg)
+    candidates: list[Path] = []
+    if p.is_absolute():
+        candidates.append(p)
+    else:
+        candidates.append(project_root / p)
+        name = p.name if p.suffix in (".yml", ".yaml") else f"{p.name}.yml"
+        candidates.append(plans_dir(project_root) / name)
+    for cand in candidates:
+        if cand.is_file():
+            return cand
+    raise FileNotFoundError(
+        f"Scoped plan '{plan_arg}' not found. "
+        f"Generate one with: sw plan generate --blueprint <name>.md"
+    )
+
+
+def load_scoped_plan(plan_path: Path) -> ScopedPlan:
+    """Load a scoped plan file written by save_scoped_plan."""
+    raw = yaml.safe_load(plan_path.read_text(encoding="utf-8"))
+    if raw is None:
+        raw = {}
+    if not isinstance(raw, dict):
+        raise ValueError(f"{plan_path.name}: expected a YAML mapping at the top level.")
+    phases = _build_phases(raw.get("phases", []), source=plan_path.name)
+    source = raw.get("source_blueprint")
+    return ScopedPlan(
+        path=plan_path,
+        phases=phases,
+        source_blueprint=source if isinstance(source, str) and source else None,
+        approved=bool(raw.get("approved", False)),
+    )
+
+
+def list_scoped_plans(project_root: Path) -> list[ScopedPlan]:
+    """Return all scoped plans in .scopewrite/plans/, sorted by filename."""
+    pdir = plans_dir(project_root)
+    if not pdir.exists():
+        return []
+    plans: list[ScopedPlan] = []
+    for yml_file in sorted(pdir.glob("*.yml")):
+        plans.append(load_scoped_plan(yml_file))
+    return plans
+
+
+def has_approved_scoped_plan(project_root: Path) -> bool:
+    return any(p.approved for p in list_scoped_plans(project_root))
+
+
+def _scoped_phase_ids(project_root: Path) -> set[str]:
+    """Phase ids belonging to any scoped plan (excluded from main-plan DB resets)."""
+    ids: set[str] = set()
+    for plan in list_scoped_plans(project_root):
+        for ph in plan.phases:
+            ids.add(ph.id)
+    return ids
+
+
+def sync_scoped_plan_to_db(project_root: Path, plan: ScopedPlan) -> None:
+    """Insert a scoped plan's phases/tasks into the DB so run/branch tooling can see them.
+
+    Replaces only rows whose phase_id starts with this plan's slug; the main
+    plan and other scoped plans are untouched.
+    """
+    slug = plan.path.stem
+    prefix = f"{slug}-%"
+    with db_transaction(project_root) as conn:
+        project_id = _get_or_create_project_id_in_conn(conn, project_root)
+        existing_branches = {
+            row["phase_id"]: row["branch_name"]
+            for row in conn.execute(
+                "SELECT phase_id, branch_name FROM phases WHERE project_id = ? AND phase_id LIKE ?",
+                (project_id, prefix),
+            )
+            if row["branch_name"]
+        }
+        conn.execute(
+            "DELETE FROM tasks WHERE phase_id IN"
+            " (SELECT phase_id FROM phases WHERE project_id = ? AND phase_id LIKE ?)",
+            (project_id, prefix),
+        )
+        conn.execute(
+            "DELETE FROM phases WHERE project_id = ? AND phase_id LIKE ?",
+            (project_id, prefix),
+        )
+        for ph in plan.phases:
+            conn.execute(
+                "INSERT INTO phases (project_id, phase_id, title, status, branch_name)"
+                " VALUES (?, ?, ?, 'approved', ?)",
+                (project_id, ph.id, ph.title, existing_branches.get(ph.id)),
+            )
+            for task in ph.tasks:
+                conn.execute(
+                    "INSERT OR REPLACE INTO tasks (phase_id, task_id, title, status, approved)"
+                    " VALUES (?, ?, ?, 'planned', 0)",
+                    (ph.id, task.id, task.title),
+                )
+
+
+def approve_scoped_plan(project_root: Path, plan_path: Path) -> ScopedPlan:
+    """Mark a scoped plan as approved in its YAML file and sync it to the DB."""
+    plan = load_scoped_plan(plan_path)
+    raw = yaml.safe_load(plan_path.read_text(encoding="utf-8")) or {}
+    raw["approved"] = True
+    plan_path.write_text(yaml.dump(raw, default_flow_style=False, sort_keys=False), encoding="utf-8")
+    plan.approved = True
+    sync_scoped_plan_to_db(project_root, plan)
+    return plan
 
 
 def _format_blueprints(blueprints: dict[str, str]) -> str:
@@ -281,6 +483,8 @@ def _get_or_create_project_id_in_conn(conn: sqlite3.Connection, project_root: Pa
 
 
 def _save_to_db(project_root: Path, phases: list[PlanPhase]) -> None:
+    # Scoped plan rows (synced on 'sw plan approve --plan') must survive main-plan resets.
+    scoped_ids = _scoped_phase_ids(project_root)
     with db_transaction(project_root) as conn:
         project_id = _get_or_create_project_id_in_conn(conn, project_root)
         # Phases are deleted and reinserted on re-save; carry over any branch
@@ -293,11 +497,21 @@ def _save_to_db(project_root: Path, phases: list[PlanPhase]) -> None:
             )
             if row["branch_name"]
         }
+        scoped_clause = ""
+        scoped_params: tuple = ()
+        if scoped_ids:
+            placeholders = ", ".join("?" for _ in scoped_ids)
+            scoped_clause = f" AND phase_id NOT IN ({placeholders})"
+            scoped_params = tuple(scoped_ids)
         conn.execute(
-            "DELETE FROM tasks WHERE phase_id IN (SELECT phase_id FROM phases WHERE project_id = ?)",
-            (project_id,),
+            "DELETE FROM tasks WHERE phase_id IN"
+            f" (SELECT phase_id FROM phases WHERE project_id = ?{scoped_clause})",
+            (project_id, *scoped_params),
         )
-        conn.execute("DELETE FROM phases WHERE project_id = ?", (project_id,))
+        conn.execute(
+            f"DELETE FROM phases WHERE project_id = ?{scoped_clause}",
+            (project_id, *scoped_params),
+        )
         for ph in phases:
             conn.execute(
                 "INSERT INTO phases (project_id, phase_id, title, status, branch_name)"
