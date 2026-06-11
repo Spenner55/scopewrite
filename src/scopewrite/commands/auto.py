@@ -18,7 +18,7 @@ import typer
 from scopewrite import console as c
 from scopewrite.commands._helpers import require_project_root
 from scopewrite.commands.guide import GuideStep, next_step
-from scopewrite.config import ScopeWriteConfig, load_config
+from scopewrite.config import AutoConfig, ScopeWriteConfig, load_config
 from scopewrite.console import console
 from scopewrite.judge import (
     CompletionVerdict,
@@ -122,7 +122,7 @@ def cmd_auto(
         _plan_next_iteration(project_root, verdict)
 
 
-def _print_banner(cfg: ScopeWriteConfig, auto_cfg, run_adapter: str) -> None:
+def _print_banner(cfg: ScopeWriteConfig, auto_cfg: AutoConfig, run_adapter: str) -> None:
     c.rule("sw auto — fully autonomous mode")
     console.print()
     c.warn(
@@ -214,7 +214,7 @@ def _auto_action(
 
 
 def _judge_completion(
-    project_root: Path, cfg: ScopeWriteConfig, auto_cfg
+    project_root: Path, cfg: ScopeWriteConfig, auto_cfg: AutoConfig
 ) -> CompletionVerdict:
     mode = auto_cfg.completion_judge
     if mode == "none":
