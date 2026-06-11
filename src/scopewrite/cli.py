@@ -15,6 +15,7 @@ from scopewrite.commands.commit_msg import cmd_commit_msg
 from scopewrite.commands.history import cmd_history
 from scopewrite.commands.pr_desc import cmd_pr_desc
 from scopewrite.commands.doctor import cmd_doctor
+from scopewrite.commands.guide import cmd_guide
 from scopewrite.commands.init import cmd_init
 from scopewrite.commands.scan import cmd_scan
 from scopewrite.commands.new import cmd_new
@@ -152,6 +153,12 @@ def doctor(
 def status() -> None:
     """Show current project state."""
     cmd_status()
+
+
+@app.command("guide")
+def guide() -> None:
+    """Walk the workflow step by step: explain the next step and offer to run it."""
+    cmd_guide()
 
 
 @blueprint_app.command("generate")
