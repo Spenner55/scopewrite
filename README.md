@@ -6,6 +6,49 @@ ScopeWrite is a local-first CLI foreman for planning, scaffolding, running, vali
 
 It stores project state in the repo it manages, keeps human-readable planning artifacts on disk, and puts approval gates around the parts of the workflow that can change code or create commits.
 
+## The Workflow at a Glance
+
+ScopeWrite walks an app idea through one reviewable pipeline. Every arrow that
+can change code or history has a human approval gate.
+
+```text
+  scaffold / init      blueprint        plan          task          prompt
+  ┌──────────────┐   ┌──────────┐   ┌────────┐   ┌──────────┐   ┌──────────┐
+  │ new project  │──▶│ generate │──▶│ generate │─▶│  create  │──▶│ generate │──┐
+  │ or existing  │   │ approve  │   │ approve  │   │  approve │   │          │  │
+  └──────────────┘   └──────────┘   └────────┘   └──────────┘   └──────────┘  │
+                                                                               ▼
+        commit            pr-desc           audit          validate          run
+   ┌──────────────┐   ┌────────────┐   ┌──────────┐   ┌────────────┐   ┌──────────┐
+   │ guarded,     │◀──│ describe   │◀──│ review   │◀──│ run checks │◀──│ agent    │
+   │ approval     │   │ the change │   │ the work │   │            │   │ executes │
+   └──────────────┘   └────────────┘   └──────────┘   └────────────┘   └──────────┘
+```
+
+## Table of Contents
+
+- [What It Does](#what-it-does)
+- [Requirements](#requirements)
+- [Installation](#installation)
+- [Quick Start](#quick-start)
+- [End-to-End in One Block](#end-to-end-in-one-block)
+- [Use ScopeWrite On An Existing Repo](#use-scopewrite-on-an-existing-repo)
+- [Standard Workflow](#standard-workflow)
+  - [1. Generate Blueprints](#1-generate-blueprints)
+  - [2. Generate And Approve A Plan](#2-generate-and-approve-a-plan)
+  - [3. Create And Approve Task Files](#3-create-and-approve-task-files)
+  - [4. Generate Task Prompts](#4-generate-task-prompts)
+  - [5. Run A Task](#5-run-a-task)
+  - [6. Validate](#6-validate)
+  - [7. Audit](#7-audit)
+  - [8. Generate Commit And PR Artifacts](#8-generate-commit-and-pr-artifacts)
+  - [9. Commit Changes](#9-commit-changes)
+- [Safe Offline Demo Mode](#safe-offline-demo-mode)
+- [Project State](#project-state)
+- [Configuration](#configuration)
+- [Command Reference](#command-reference)
+- [Development](#development)
+
 ## What It Does
 
 - Creates new demo applications from stack presets.
@@ -84,6 +127,49 @@ Browse presets with:
 sw templates list
 sw templates show react-express-postgres
 ```
+
+## End-to-End in One Block
+
+New to ScopeWrite? This is the entire happy path, from idea to committed change,
+in the order you'll run it. The [Standard Workflow](#standard-workflow) below
+explains each step in depth — start here to see how the pieces connect.
+
+```bash
+# 0. Create the project (guided) and enter it
+sw new
+cd my-demo-app
+
+# 1. Blueprints: generate, review on disk, approve
+sw blueprint generate
+sw blueprint approve --all
+
+# 2. Plan: generate, then approve
+sw plan generate
+sw plan approve
+
+# 3. Tasks: create files, review, approve the one you want to run
+sw task create
+sw task approve p1-t1
+
+# 4. Prompt: turn the task into an agent prompt
+sw prompt generate p1-t1
+
+# 5. Run the task with an agent (use --adapter fake to try it offline)
+sw run task p1-t1
+
+# 6–7. Validate and audit the result
+sw validate run p1-t1
+sw audit run p1-t1
+
+# 8–9. Generate commit/PR artifacts, then commit through the guarded flow
+sw commit-msg p1-t1
+sw pr-desc p1-t1
+sw commit task p1-t1
+```
+
+> Want to try the whole pipeline without an API key or a real agent? See
+> [Safe Offline Demo Mode](#safe-offline-demo-mode), which uses the `fake`
+> adapter end to end.
 
 ## Use ScopeWrite On An Existing Repo
 
@@ -214,10 +300,16 @@ denies the run with an error instead of prompting.
 For Claude Code permission behavior:
 
 ```bash
-sw run task p1-t1 --permission-mode acceptEdits
-sw run task p1-t1 --permission-mode auto
+sw run task p1-t1 --permission-mode default          # agent asks on risky commands
+sw run task p1-t1 --permission-mode plan             # planning-only, no edits
+sw run task p1-t1 --permission-mode acceptEdits      # default; edits without prompts
 sw run task p1-t1 --permission-mode bypassPermissions
 ```
+
+The valid modes are `default`, `plan`, `acceptEdits`, and `bypassPermissions`
+(`auto` is accepted as a backward-compatible alias for `default`). The default
+comes from `agent.claude_permission_mode` in config, which ships as
+`acceptEdits`.
 
 When an agent asks permission to run a command, the approval bridge checks the
 command against ScopeWrite's permission policy: block-class commands (e.g.
