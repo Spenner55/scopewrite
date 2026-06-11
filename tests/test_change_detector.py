@@ -326,6 +326,22 @@ class TestDetectChanges:
         assert result.diff_artifact_path is not None
         assert "src/new.py" in result.diff_artifact_path.read_text(encoding="utf-8")
 
+    def test_save_artifact_redacts_secrets_in_untracked_env(self, tmp_path):
+        secret = "sk-ant-api03-AAAABBBBCCCCDDDDEEEEFFFFGGGGHHHH"
+        with patch(
+            "subprocess.run",
+            side_effect=_mock_git_run(
+                [],
+                untracked_files=[".env"],
+                untracked_diff=f"diff --git a/.env b/.env\n+API_KEY={secret}\n",
+            ),
+        ):
+            result = detect_changes(tmp_path, "p1-t1", save_artifact=True)
+        assert result.diff_artifact_path is not None
+        content = result.diff_artifact_path.read_text(encoding="utf-8")
+        assert secret not in content
+        assert "[REDACTED]" in content
+
     def test_save_artifact_false_returns_none_path(self, tmp_path):
         with patch("subprocess.run", side_effect=_mock_git_run(["src/app.py"])):
             result = detect_changes(tmp_path, "p1-t1", save_artifact=False)

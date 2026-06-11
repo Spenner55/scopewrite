@@ -28,7 +28,7 @@ def _require_approved_plan(project_root: Path) -> None:
     raise typer.Exit(1)
 
 
-_HEADLESS_SAFE_MODES = {"acceptEdits", "auto", "bypassPermissions"}
+_HEADLESS_SAFE_MODES = {"acceptEdits", "bypassPermissions"}
 
 
 def _ensure_safe_permission_mode(permission_mode: str) -> str:
@@ -124,6 +124,7 @@ def cmd_run_task(
             claude_code_cmd=cfg.agent.claude_code_cmd,
             codex_cmd=cfg.agent.codex_cmd,
             model=cfg.agent.run_claude_model or None,
+            codex_model=cfg.agent.run_codex_model or None,
             timeout_seconds=cfg.agent.run_timeout_seconds,
             transcript_max_bytes=cfg.agent.transcript_max_bytes,
             bridge_enabled=cfg.agent.approval_bridge_enabled,

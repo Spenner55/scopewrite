@@ -340,12 +340,12 @@ A second issue: the timed-out callback thread is a daemon still blocked on `inpu
 - [x] 2.2 Use permission policy in approval bridge (replace _classify_risk with check_command)
 
 **Phase 3**
-- [ ] 1.4 Fix Codex run adapter (align with `codex exec`, thread model/permission mode)
-- [ ] 1.5 Remove dead/incorrect code paths (_process_chunks, git diff exit-code, _ensure_safe_permission_mode, approval duplication)
-- [ ] 1.6 Fix stderr deadlock risk in blueprint streaming
-- [ ] 1.7 Make approval-timeout semantics consistent
-- [ ] 2.3 Close redaction coverage gaps (diffs, ledger, prompts)
-- [ ] 2.4 SQLite robustness (WAL, busy_timeout, indexes, stale-run recovery, sw doctor)
+- [x] 1.4 Fix Codex run adapter (align with `codex exec`, thread model/permission mode)
+- [x] 1.5 Remove dead/incorrect code paths (_process_chunks, git diff exit-code, _ensure_safe_permission_mode, approval duplication)
+- [x] 1.6 Fix stderr deadlock risk in blueprint streaming
+- [x] 1.7 Make approval-timeout semantics consistent
+- [x] 2.3 Close redaction coverage gaps (diffs, ledger, prompts)
+- [x] 2.4 SQLite robustness (WAL, busy_timeout, indexes, stale-run recovery, sw doctor)
 
 **Phase 4**
 - [ ] 2.5 Single-instance lock per project (fcntl.flock on run.lock)

@@ -20,7 +20,7 @@ from scopewrite.agent_process import (
     UnknownPromptError,
     run_agent_process,
 )
-from scopewrite.db.schema import connect, db_transaction
+from scopewrite.db.schema import connect, db_transaction, recover_stale_runs
 from scopewrite.git_utils import (
     ensure_phase_branch,
     get_working_tree_changes,
@@ -41,7 +41,17 @@ class AgentAdapter(Protocol):
     def build_command(self, prompt: str, cwd: Path, permission_mode: str = "acceptEdits") -> list[str]: ...
 
 
-VALID_PERMISSION_MODES = frozenset({"acceptEdits", "auto", "bypassPermissions"})
+# Claude Code permission modes accepted by the current CLI, plus the legacy
+# "auto" alias (kept for backward compatibility — it maps to "default").
+VALID_PERMISSION_MODES = frozenset(
+    {"default", "plan", "acceptEdits", "bypassPermissions", "auto"}
+)
+_PERMISSION_MODE_ALIASES = {"auto": "default"}
+
+
+def _normalize_permission_mode(permission_mode: str) -> str:
+    """Resolve legacy permission-mode aliases to the canonical CLI value."""
+    return _PERMISSION_MODE_ALIASES.get(permission_mode, permission_mode)
 
 
 class ClaudeCodeAdapter:
@@ -63,7 +73,8 @@ class ClaudeCodeAdapter:
             return False
 
     def build_command(self, prompt: str, cwd: Path, permission_mode: str = "acceptEdits") -> list[str]:
-        cmd = [self.cmd, "-p", "--output-format", "stream-json", "--permission-mode", permission_mode]
+        mode = _normalize_permission_mode(permission_mode)
+        cmd = [self.cmd, "-p", "--output-format", "stream-json", "--permission-mode", mode]
         if self.model:
             cmd += ["--model", self.model]
         cmd.append(prompt)
@@ -73,8 +84,9 @@ class ClaudeCodeAdapter:
 class CodexAdapter:
     name = "codex"
 
-    def __init__(self, cmd: str = "codex") -> None:
+    def __init__(self, cmd: str = "codex", model: Optional[str] = None) -> None:
         self.cmd = cmd
+        self.model = model
 
     def check_available(self) -> bool:
         try:
@@ -88,9 +100,23 @@ class CodexAdapter:
             return False
 
     def build_command(self, prompt: str, cwd: Path, permission_mode: str = "acceptEdits") -> list[str]:
-        # Use --approval-policy=on-failure to request approval before executing commands
-        # without defaulting to full-auto mode.
-        return [self.cmd, "--approval-policy", "on-failure", "--quiet", prompt]
+        # Align with the `codex exec` invocation used for blueprint/plan generation.
+        # Map ScopeWrite permission modes onto Codex sandbox/approval settings:
+        #   bypassPermissions -> skip all sandboxing and approvals
+        #   acceptEdits       -> workspace-write sandbox, no per-command approval
+        #   default/plan      -> workspace-write sandbox, model asks on risky commands
+        mode = _normalize_permission_mode(permission_mode)
+        cmd = [self.cmd, "exec", "--skip-git-repo-check"]
+        if mode == "bypassPermissions":
+            cmd.append("--dangerously-bypass-approvals-and-sandbox")
+        else:
+            cmd += ["--sandbox", "workspace-write"]
+            if mode != "acceptEdits":
+                cmd += ["-c", "approval_policy=on-request"]
+        if self.model:
+            cmd += ["--model", self.model]
+        cmd.append(prompt)
+        return cmd
 
 
 def _summarize_tool_input(input_dict: dict[str, Any]) -> str:
@@ -106,22 +132,43 @@ def _summarize_tool_input(input_dict: dict[str, Any]) -> str:
     return ", ".join(parts) + suffix
 
 
-def _console_approval_prompt(req: ApprovalRequest) -> bool:
-    """Display an approval prompt to the user and return True if approved."""
-    sys.stdout.write("\nAgent requests permission to run a command.\n\n")
-    sys.stdout.write(f"Agent: {req.agent}\n")
-    if req.policy_reason:
-        sys.stdout.write(f"Policy: {req.policy_reason}\n")
-    else:
-        sys.stdout.write(f"Risk: {req.risk}\n")
-    if req.cwd:
-        sys.stdout.write(f"Working directory: {req.cwd}\n")
-    if req.command:
-        sys.stdout.write(f"\nCommand:\n  {req.command}\n")
-    sys.stdout.write("\n")
-    sys.stdout.flush()
-    answer = input("Approve? [y/N] ").strip().lower()
-    return answer in ("y", "yes")
+def _make_console_approval_prompt(
+    timeout_seconds: int,
+) -> Callable[[ApprovalRequest], bool]:
+    """Return a console approval callback that exits cleanly on timeout.
+
+    Uses select.select instead of blocking input() so the callback thread does
+    not linger on stdin after the timeout fires, preventing stdin theft by a
+    stale thread when a later interactive prompt (e.g. commit confirmation) runs.
+    """
+    import select as _select
+
+    def _prompt(req: ApprovalRequest) -> bool:
+        sys.stdout.write("\nAgent requests permission to run a command.\n\n")
+        sys.stdout.write(f"Agent: {req.agent}\n")
+        if req.policy_reason:
+            sys.stdout.write(f"Policy: {req.policy_reason}\n")
+        else:
+            sys.stdout.write(f"Risk: {req.risk}\n")
+        if req.cwd:
+            sys.stdout.write(f"Working directory: {req.cwd}\n")
+        if req.command:
+            sys.stdout.write(f"\nCommand:\n  {req.command}\n")
+        sys.stdout.write("\n")
+        sys.stdout.flush()
+        sys.stdout.write("Approve? [y/N] ")
+        sys.stdout.flush()
+        ready, _, _ = _select.select([sys.stdin], [], [], float(timeout_seconds))
+        if not ready:
+            sys.stdout.write("\n")
+            sys.stdout.flush()
+            raise ApprovalTimeoutError(
+                f"No response within {timeout_seconds}s."
+            )
+        answer = sys.stdin.readline().strip().lower()
+        return answer in ("y", "yes")
+
+    return _prompt
 
 
 def _process_chunks(
@@ -134,9 +181,6 @@ def _process_chunks(
         buf += chunk
     # Process all accumulated text line by line
     lines = buf.splitlines(keepends=True)
-    # Handle trailing partial line (no newline at end)
-    if buf and not buf.endswith("\n"):
-        lines = buf.splitlines(keepends=True)
 
     for line in lines:
         stripped = line.strip()
@@ -206,13 +250,14 @@ def _get_adapter(
     cmd: str = "claude",
     model: Optional[str] = None,
     codex_cmd: str = "codex",
+    codex_model: Optional[str] = None,
 ) -> AgentAdapter:
     if adapter_name not in VALID_ADAPTERS:
         raise RuntimeError(
             f"Unknown agent adapter '{adapter_name}'. Available: {', '.join(sorted(VALID_ADAPTERS))}"
         )
     if adapter_name == "codex":
-        return CodexAdapter(cmd=codex_cmd)
+        return CodexAdapter(cmd=codex_cmd, model=codex_model)
     if adapter_name == "fake":
         return FakeAdapter()
     if adapter_name == "manual":
@@ -258,7 +303,7 @@ def _run_manual_adapter(
     exports_dir.mkdir(parents=True, exist_ok=True)
     ts = transcript_path.stem
     export_path = exports_dir / f"{task_id}-{ts}.txt"
-    export_path.write_text(prompt, encoding="utf-8")
+    export_path.write_text(redact(prompt), encoding="utf-8")
 
     placeholder = (
         f"[manual] Prompt exported to: {export_path}\n"
@@ -388,6 +433,14 @@ def _finish_task_run(project_root: Path, run_id: int, task_id: str, exit_code: i
     )
 
 
+def _run_is_running(project_root: Path, run_id: int) -> bool:
+    """Return True if the run row is still marked 'running' (never finalized)."""
+    conn = connect(project_root)
+    row = conn.execute("SELECT status FROM runs WHERE id = ?", (run_id,)).fetchone()
+    conn.close()
+    return row is not None and row["status"] == "running"
+
+
 def run_task(
     project_root: Path,
     task_id: str,
@@ -396,6 +449,7 @@ def run_task(
     claude_code_cmd: str = "claude",
     codex_cmd: str = "codex",
     model: Optional[str] = None,
+    codex_model: Optional[str] = None,
     timeout_seconds: Optional[int] = None,
     transcript_max_bytes: int = 5_000_000,
     bridge_enabled: bool = True,
@@ -441,6 +495,18 @@ def run_task(
             "(scoped plans: sw plan approve --plan .scopewrite/plans/<name>.yml)."
         )
 
+    # A previous run killed mid-flight (Ctrl-C, OOM) leaves a 'running' row and a
+    # task stuck 'in_progress'. Repair those before starting so the new run isn't
+    # blocked and the stale task is reset to 'planned'.
+    recovered = recover_stale_runs(project_root)
+    if recovered:
+        ids = ", ".join(str(r["task_id"]) for r in recovered)
+        sys.stdout.write(
+            f"WARNING: Recovered {len(recovered)} stale run(s) from a previous "
+            f"interrupted execution (tasks: {ids}).\n\n"
+        )
+        sys.stdout.flush()
+
     if require_task_approval:
         _require_approved_task_file(project_root, task_id)
 
@@ -456,7 +522,13 @@ def run_task(
     if prompt is None:
         raise RuntimeError(f"Prompt file missing: {prompt_path}")
 
-    adapter = _get_adapter(adapter_name, cmd=claude_code_cmd, model=model, codex_cmd=codex_cmd)
+    adapter = _get_adapter(
+        adapter_name,
+        cmd=claude_code_cmd,
+        model=model,
+        codex_cmd=codex_cmd,
+        codex_model=codex_model,
+    )
     if adapter_name not in SYNTHETIC_ADAPTERS and not adapter.check_available():
         sys.stdout.write(
             f"\nWARNING: Agent '{adapter_name}' not found. Falling back to manual prompt export.\n"
@@ -503,127 +575,140 @@ def run_task(
     cmd = adapter.build_command(prompt, project_root, permission_mode)
     transcript_lines: list[str] = []
 
-    if bridge_enabled:
-        detectors: list[ApprovalPromptDetector]
-        if adapter_name == "claude-code":
-            detectors = [ClaudeApprovalDetector()]
-        elif adapter_name == "codex":
-            detectors = [CodexApprovalDetector()]
-        else:
-            detectors = []
-        cb = approval_callback or _console_approval_prompt
-
-        try:
-            exit_code, chunks = run_agent_process(
-                cmd,
-                project_root,
-                detectors,
-                cb,
-                bridge_enabled=True,
-                approval_prompt_timeout_seconds=approval_prompt_timeout_seconds,
-                approval_unknown_prompt_policy=approval_unknown_prompt_policy,
-                approval_default_response=approval_default_response,
-                run_timeout_seconds=timeout_seconds,
-                non_interactive=non_interactive,
+    try:
+        if bridge_enabled:
+            detectors: list[ApprovalPromptDetector]
+            if adapter_name == "claude-code":
+                detectors = [ClaudeApprovalDetector()]
+            elif adapter_name == "codex":
+                detectors = [CodexApprovalDetector()]
+            else:
+                detectors = []
+            cb = approval_callback or _make_console_approval_prompt(
+                approval_prompt_timeout_seconds
             )
-            _process_chunks(chunks, transcript_lines)
-        except NonInteractiveApprovalError as exc:
-            transcript_lines.append(f"\n[NON-INTERACTIVE DENIAL: {exc}]\n")
-            content = truncate_transcript("".join(transcript_lines), transcript_max_bytes)
-            transcript_path.write_text(content, encoding="utf-8")
-            _finish_task_run(project_root, run_id, task_id, 1)
-            raise RuntimeError(str(exc)) from exc
-        except RunTimeoutError as exc:
-            transcript_lines.append(f"\n[TIMEOUT after {timeout_seconds}s]\n")
-            content = truncate_transcript("".join(transcript_lines), transcript_max_bytes)
-            transcript_path.write_text(content, encoding="utf-8")
-            _finish_task_run(project_root, run_id, task_id, 1)
-            raise RuntimeError(f"Agent timed out after {timeout_seconds}s") from exc
-        except ApprovalTimeoutError as exc:
-            transcript_lines.append(f"\n[APPROVAL TIMEOUT: {exc}]\n")
-            content = truncate_transcript("".join(transcript_lines), transcript_max_bytes)
-            transcript_path.write_text(content, encoding="utf-8")
-            _finish_task_run(project_root, run_id, task_id, 1)
-            raise RuntimeError(str(exc)) from exc
-        except UnknownPromptError as exc:
-            transcript_lines.append(f"\n[UNKNOWN PROMPT: {exc}]\n")
-            content = truncate_transcript("".join(transcript_lines), transcript_max_bytes)
-            transcript_path.write_text(content, encoding="utf-8")
-            _finish_task_run(project_root, run_id, task_id, 1)
-            raise RuntimeError(str(exc)) from exc
-        except RuntimeError:
-            raise
-        except Exception as exc:
-            transcript_path.write_text(f"ERROR: {exc}\n", encoding="utf-8")
-            _finish_task_run(project_root, run_id, task_id, 1)
-            raise RuntimeError(f"Agent execution failed: {exc}") from exc
-    else:
-        try:
-            proc = subprocess.Popen(
-                cmd,
-                cwd=str(project_root),
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                text=True,
-            )
-            assert proc.stdout is not None
-            for raw in proc.stdout:
-                raw = raw.strip()
-                if not raw:
-                    continue
-                try:
-                    event = json.loads(raw)
-                except json.JSONDecodeError:
-                    sys.stdout.write(raw + "\n")
-                    sys.stdout.flush()
-                    transcript_lines.append(redact(raw + "\n"))
-                    continue
-
-                event_type = event.get("type", "")
-
-                if event_type == "assistant":
-                    for item in event.get("message", {}).get("content", []):
-                        if item.get("type") == "text":
-                            text = item["text"]
-                            sys.stdout.write(text)
-                            sys.stdout.flush()
-                            transcript_lines.append(redact(text))
-                        elif item.get("type") == "tool_use":
-                            name = item.get("name", "unknown")
-                            summary = _summarize_tool_input(item.get("input", {}))
-                            line = f"\033[36m[tool]\033[0m {name}({summary})\n"
-                            sys.stdout.write(line)
-                            sys.stdout.flush()
-                            transcript_lines.append(redact(f"[tool] {name}({summary})\n"))
-                # tool_result and result events are suppressed from display
 
             try:
-                proc.wait(timeout=timeout_seconds)
-            except subprocess.TimeoutExpired:
-                proc.terminate()
-                try:
-                    proc.wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    proc.kill()
-                    proc.wait()
+                exit_code, chunks = run_agent_process(
+                    cmd,
+                    project_root,
+                    detectors,
+                    cb,
+                    bridge_enabled=True,
+                    approval_prompt_timeout_seconds=approval_prompt_timeout_seconds,
+                    approval_unknown_prompt_policy=approval_unknown_prompt_policy,
+                    approval_default_response=approval_default_response,
+                    run_timeout_seconds=timeout_seconds,
+                    non_interactive=non_interactive,
+                )
+                _process_chunks(chunks, transcript_lines)
+            except NonInteractiveApprovalError as exc:
+                transcript_lines.append(f"\n[NON-INTERACTIVE DENIAL: {exc}]\n")
+                content = truncate_transcript("".join(transcript_lines), transcript_max_bytes)
+                transcript_path.write_text(content, encoding="utf-8")
+                _finish_task_run(project_root, run_id, task_id, 1)
+                raise RuntimeError(str(exc)) from exc
+            except RunTimeoutError as exc:
                 transcript_lines.append(f"\n[TIMEOUT after {timeout_seconds}s]\n")
                 content = truncate_transcript("".join(transcript_lines), transcript_max_bytes)
                 transcript_path.write_text(content, encoding="utf-8")
                 _finish_task_run(project_root, run_id, task_id, 1)
-                raise RuntimeError(f"Agent timed out after {timeout_seconds}s")
+                raise RuntimeError(f"Agent timed out after {timeout_seconds}s") from exc
+            except ApprovalTimeoutError as exc:
+                transcript_lines.append(f"\n[APPROVAL TIMEOUT: {exc}]\n")
+                content = truncate_transcript("".join(transcript_lines), transcript_max_bytes)
+                transcript_path.write_text(content, encoding="utf-8")
+                _finish_task_run(project_root, run_id, task_id, 1)
+                raise RuntimeError(str(exc)) from exc
+            except UnknownPromptError as exc:
+                transcript_lines.append(f"\n[UNKNOWN PROMPT: {exc}]\n")
+                content = truncate_transcript("".join(transcript_lines), transcript_max_bytes)
+                transcript_path.write_text(content, encoding="utf-8")
+                _finish_task_run(project_root, run_id, task_id, 1)
+                raise RuntimeError(str(exc)) from exc
+            except RuntimeError:
+                raise
+            except Exception as exc:
+                transcript_path.write_text(f"ERROR: {exc}\n", encoding="utf-8")
+                _finish_task_run(project_root, run_id, task_id, 1)
+                raise RuntimeError(f"Agent execution failed: {exc}") from exc
+        else:
+            try:
+                proc = subprocess.Popen(
+                    cmd,
+                    cwd=str(project_root),
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                )
+                assert proc.stdout is not None
+                for raw in proc.stdout:
+                    raw = raw.strip()
+                    if not raw:
+                        continue
+                    try:
+                        event = json.loads(raw)
+                    except json.JSONDecodeError:
+                        sys.stdout.write(raw + "\n")
+                        sys.stdout.flush()
+                        transcript_lines.append(redact(raw + "\n"))
+                        continue
 
-            exit_code = proc.returncode
-        except RuntimeError:
-            raise
-        except Exception as exc:
-            transcript_path.write_text(f"ERROR: {exc}\n", encoding="utf-8")
-            _finish_task_run(project_root, run_id, task_id, 1)
-            raise RuntimeError(f"Agent execution failed: {exc}") from exc
+                    event_type = event.get("type", "")
 
-    content = truncate_transcript("".join(transcript_lines), transcript_max_bytes)
-    transcript_path.write_text(content, encoding="utf-8")
-    _finish_task_run(project_root, run_id, task_id, exit_code)
-    return exit_code
+                    if event_type == "assistant":
+                        for item in event.get("message", {}).get("content", []):
+                            if item.get("type") == "text":
+                                text = item["text"]
+                                sys.stdout.write(text)
+                                sys.stdout.flush()
+                                transcript_lines.append(redact(text))
+                            elif item.get("type") == "tool_use":
+                                name = item.get("name", "unknown")
+                                summary = _summarize_tool_input(item.get("input", {}))
+                                line = f"\033[36m[tool]\033[0m {name}({summary})\n"
+                                sys.stdout.write(line)
+                                sys.stdout.flush()
+                                transcript_lines.append(redact(f"[tool] {name}({summary})\n"))
+                    # tool_result and result events are suppressed from display
+
+                try:
+                    proc.wait(timeout=timeout_seconds)
+                except subprocess.TimeoutExpired:
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+                        proc.wait()
+                    transcript_lines.append(f"\n[TIMEOUT after {timeout_seconds}s]\n")
+                    content = truncate_transcript(
+                        "".join(transcript_lines), transcript_max_bytes
+                    )
+                    transcript_path.write_text(content, encoding="utf-8")
+                    _finish_task_run(project_root, run_id, task_id, 1)
+                    raise RuntimeError(f"Agent timed out after {timeout_seconds}s")
+
+                exit_code = proc.returncode
+            except RuntimeError:
+                raise
+            except Exception as exc:
+                transcript_path.write_text(f"ERROR: {exc}\n", encoding="utf-8")
+                _finish_task_run(project_root, run_id, task_id, 1)
+                raise RuntimeError(f"Agent execution failed: {exc}") from exc
+
+        content = truncate_transcript("".join(transcript_lines), transcript_max_bytes)
+        transcript_path.write_text(content, encoding="utf-8")
+        _finish_task_run(project_root, run_id, task_id, exit_code)
+        return exit_code
+    finally:
+        # Safety net for anything that bypassed the finalizers above — most
+        # importantly KeyboardInterrupt/SystemExit, which are not `Exception`.
+        # If the run row is still 'running', the process is exiting without
+        # having recorded an outcome; mark it interrupted (130) so the DB never
+        # claims a task is in progress after we're gone.
+        if _run_is_running(project_root, run_id):
+            _finish_task_run(project_root, run_id, task_id, 130)
 
 
 def find_next_task(project_root: Path) -> Optional[str]:

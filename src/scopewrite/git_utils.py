@@ -500,10 +500,10 @@ def git_commit_paths_if_changed(project_root: Path, paths: list[str], message: s
         cwd=str(project_root),
         capture_output=True,
     )
-    if diff_result.returncode == 0:
-        return None
     if diff_result.returncode not in (0, 1):
         raise RuntimeError("git diff failed while checking staged paths.")
+    if diff_result.returncode == 0:
+        return None
 
     result = subprocess.run(
         ["git", "commit", "-m", message, "--", *paths],

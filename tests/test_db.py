@@ -9,7 +9,15 @@ from unittest.mock import patch
 import pytest
 import yaml
 
-from scopewrite.db.schema import _CURRENT_VERSION, connect, db_transaction, init_db, migrate_db
+from scopewrite.db.schema import (
+    _CURRENT_VERSION,
+    connect,
+    db_transaction,
+    find_stale_runs,
+    init_db,
+    migrate_db,
+    recover_stale_runs,
+)
 from scopewrite.planner import PlanPhase, PlanTask, save_plan
 from scopewrite.state import STATE_DIR
 
@@ -249,6 +257,121 @@ class TestDbTransaction:
         statuses = {r["task_id"]: r["status"] for r in rows}
         assert statuses["p1-t1"] == "planned"
         assert statuses["p1-t2"] == "planned"
+
+
+# ── connection pragmas ──────────────────────────────────────────────────────────
+
+class TestConnectionPragmas:
+    def test_wal_journal_mode(self, tmp_path):
+        (tmp_path / STATE_DIR).mkdir()
+        init_db(tmp_path)
+        conn = connect(tmp_path)
+        mode = conn.execute("PRAGMA journal_mode").fetchone()[0]
+        conn.close()
+        assert mode.lower() == "wal"
+
+    def test_busy_timeout_set(self, tmp_path):
+        (tmp_path / STATE_DIR).mkdir()
+        init_db(tmp_path)
+        conn = connect(tmp_path)
+        timeout = conn.execute("PRAGMA busy_timeout").fetchone()[0]
+        conn.close()
+        assert timeout == 5000
+
+    def test_concurrent_connections_do_not_lock(self, tmp_path):
+        _setup_project(tmp_path)
+        phases = [PlanPhase(id="p1", title="Foundation", tasks=[PlanTask(id="p1-t1", title="Init")])]
+        save_plan(tmp_path, phases)
+        # A held read connection must not block a separate writer (WAL behavior).
+        reader = connect(tmp_path)
+        reader.execute("SELECT * FROM tasks").fetchall()
+        with db_transaction(tmp_path) as conn:
+            conn.execute("UPDATE tasks SET status = 'in_progress' WHERE task_id = 'p1-t1'")
+        reader.close()
+
+
+# ── indexes ─────────────────────────────────────────────────────────────────────
+
+class TestIndexes:
+    _EXPECTED = {
+        "idx_tasks_phase_id",
+        "idx_runs_task_id",
+        "idx_validations_task_id",
+        "idx_commits_task_id",
+    }
+
+    def test_indexes_created_on_fresh_db(self, tmp_path):
+        (tmp_path / STATE_DIR).mkdir()
+        init_db(tmp_path)
+        conn = connect(tmp_path)
+        names = {r["name"] for r in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='index'"
+        ).fetchall()}
+        conn.close()
+        assert self._EXPECTED <= names
+
+    def test_indexes_created_by_migration(self, tmp_path):
+        TestMigrateDb()._create_v1_db(tmp_path)
+        migrate_db(tmp_path)
+        conn = connect(tmp_path)
+        names = {r["name"] for r in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='index'"
+        ).fetchall()}
+        conn.close()
+        assert self._EXPECTED <= names
+
+
+# ── stale-run recovery ──────────────────────────────────────────────────────────
+
+class TestStaleRunRecovery:
+    def _seed_running(self, tmp_path: Path) -> None:
+        _setup_project(tmp_path)
+        phases = [PlanPhase(id="p1", title="Foundation", tasks=[PlanTask(id="p1-t1", title="Init")])]
+        save_plan(tmp_path, phases)
+        # Simulate a crash: run left 'running', task left 'in_progress'.
+        with db_transaction(tmp_path) as conn:
+            conn.execute(
+                "INSERT INTO runs (task_id, agent, status) VALUES ('p1-t1', 'claude-code', 'running')"
+            )
+            conn.execute("UPDATE tasks SET status = 'in_progress' WHERE task_id = 'p1-t1'")
+
+    def test_find_stale_runs_detects_running(self, tmp_path):
+        self._seed_running(tmp_path)
+        stale = find_stale_runs(tmp_path)
+        assert len(stale) == 1
+        assert stale[0]["task_id"] == "p1-t1"
+
+    def test_recover_marks_run_failed_and_resets_task(self, tmp_path):
+        self._seed_running(tmp_path)
+        recovered = recover_stale_runs(tmp_path)
+        assert len(recovered) == 1
+
+        conn = connect(tmp_path)
+        run = conn.execute("SELECT status, exit_code FROM runs").fetchone()
+        task = conn.execute("SELECT status FROM tasks WHERE task_id = 'p1-t1'").fetchone()
+        conn.close()
+        assert run["status"] == "failed"
+        assert run["exit_code"] == 130
+        assert task["status"] == "planned"
+        # Nothing left to recover the second time.
+        assert recover_stale_runs(tmp_path) == []
+
+    def test_recover_noop_when_clean(self, tmp_path):
+        _setup_project(tmp_path)
+        assert recover_stale_runs(tmp_path) == []
+        assert find_stale_runs(tmp_path) == []
+
+    def test_recover_preserves_done_task(self, tmp_path):
+        """A later successful run must not be clobbered by recovering an older stale row."""
+        self._seed_running(tmp_path)
+        # The task actually completed via a subsequent run.
+        with db_transaction(tmp_path) as conn:
+            conn.execute("UPDATE tasks SET status = 'done' WHERE task_id = 'p1-t1'")
+        recover_stale_runs(tmp_path)
+        conn = connect(tmp_path)
+        task = conn.execute("SELECT status FROM tasks WHERE task_id = 'p1-t1'").fetchone()
+        conn.close()
+        assert task["status"] == "done"
 
 
 # ── plan save atomicity ────────────────────────────────────────────────────────

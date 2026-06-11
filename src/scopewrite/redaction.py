@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from typing import Any
 
 REDACTION_MARKER = "[REDACTED]"
 TRANSCRIPT_TRUNCATION_MARKER = "\n[TRANSCRIPT TRUNCATED: exceeded {limit} bytes]"
@@ -60,6 +61,32 @@ def redact(text: str) -> str:
     for pattern, replacement in _PATTERNS:
         text = pattern.sub(replacement, text)
     return text
+
+
+def redact_mapping(mapping: dict[str, Any]) -> dict[str, Any]:
+    """Return a copy of ``mapping`` with secrets redacted from string values.
+
+    String values are passed through :func:`redact`. Other types are left
+    unchanged. Nested dicts are redacted recursively; lists/tuples have their
+    string elements redacted. This is intended for structured artifacts such as
+    ledger entries where arbitrary kwargs may carry commands or error strings.
+    """
+    redacted: dict[str, Any] = {}
+    for key, value in mapping.items():
+        redacted[key] = _redact_value(value)
+    return redacted
+
+
+def _redact_value(value: Any) -> Any:
+    if isinstance(value, str):
+        return redact(value)
+    if isinstance(value, dict):
+        return redact_mapping(value)
+    if isinstance(value, list):
+        return [_redact_value(item) for item in value]
+    if isinstance(value, tuple):
+        return tuple(_redact_value(item) for item in value)
+    return value
 
 
 def truncate_transcript(text: str, max_bytes: int) -> str:

@@ -1,5 +1,7 @@
 """Blueprint module tests."""
 
+import os
+import stat
 from pathlib import Path
 import subprocess
 from unittest.mock import patch
@@ -13,6 +15,7 @@ from scopewrite.blueprint import (
     VALID_GENERATORS,
     BlueprintSpec,
     IntakeData,
+    _stream_claude_code,
     _validate_generator,
     _stream_codex,
     blueprint_exists,
@@ -346,3 +349,60 @@ def test_load_intake_empty_file_returns_intake(tmp_path):
     intake = load_intake(tmp_path)
     assert intake is not None
     assert intake.name == ""
+
+
+# ---------------------------------------------------------------------------
+# 1.6 stderr deadlock regression test
+# ---------------------------------------------------------------------------
+
+def _write_fake_claude(tmp_path: Path, stdout_lines: list[str], stderr_payload: str) -> str:
+    """Write a shell script that emits stdout lines then a large stderr blob."""
+    script = tmp_path / "claude"
+    lines = "\n".join(f'echo "{line}"' for line in stdout_lines)
+    script.write_text(
+        "#!/bin/sh\n"
+        f"{lines}\n"
+        f'printf "%s" "{stderr_payload}" >&2\n'
+        "exit 1\n"
+    )
+    script.chmod(script.stat().st_mode | stat.S_IEXEC)
+    return str(script)
+
+
+def test_stream_claude_code_large_stderr_no_deadlock(tmp_path):
+    """_stream_claude_code must not deadlock when stderr exceeds the pipe buffer (~64 KB)."""
+    # Build >64 KB of stderr output to trigger the deadlock if stderr isn't drained.
+    large_stderr = "E" * 80_000
+    fake_cmd = _write_fake_claude(tmp_path, ["hello"], large_stderr)
+
+    env = os.environ.copy()
+    env["PATH"] = str(tmp_path) + os.pathsep + env.get("PATH", "")
+
+    with patch.dict("os.environ", {"PATH": env["PATH"]}):
+        with pytest.raises(RuntimeError, match="claude exited 1"):
+            # Consume the generator fully — this would hang forever before the fix.
+            list(_stream_claude_code("sys", "user", fake_cmd))
+
+
+def test_stream_claude_code_stderr_captured_on_failure(tmp_path):
+    """Stderr content is included in the RuntimeError on nonzero exit."""
+    fake_cmd = _write_fake_claude(tmp_path, [], "something went wrong")
+
+    with pytest.raises(RuntimeError, match="something went wrong"):
+        list(_stream_claude_code("sys", "user", fake_cmd))
+
+
+def test_stream_claude_code_yields_stdout_lines(tmp_path):
+    """Stdout lines are yielded even when stderr is also written."""
+    script = tmp_path / "claude"
+    script.write_text(
+        "#!/bin/sh\n"
+        'echo "line one"\n'
+        'echo "line two"\n'
+        'printf "warn" >&2\n'
+        "exit 0\n"
+    )
+    script.chmod(script.stat().st_mode | stat.S_IEXEC)
+
+    lines = list(_stream_claude_code("sys", "user", str(script)))
+    assert lines == ["line one\n", "line two\n"]

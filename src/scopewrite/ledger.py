@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
 
+from scopewrite.redaction import redact_mapping
 from scopewrite.state import STATE_DIR
 
 _HISTORY_FILE = "history.jsonl"
@@ -38,6 +39,7 @@ def record(
     if artifact_path is not None:
         entry["artifact_path"] = artifact_path
     entry.update(extra)
+    entry = redact_mapping(entry)
     try:
         path = history_path(project_root)
         with path.open("a", encoding="utf-8") as f:

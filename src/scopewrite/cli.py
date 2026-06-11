@@ -139,9 +139,13 @@ def scan() -> None:
 
 
 @app.command("doctor")
-def doctor() -> None:
-    """Check environment for required tools."""
-    cmd_doctor()
+def doctor(
+    fix: bool = typer.Option(
+        False, "--fix", help="Repair stale 'running' runs (mark failed, reset tasks to planned)."
+    ),
+) -> None:
+    """Check environment for required tools and report DB health."""
+    cmd_doctor(fix=fix)
 
 
 @app.command("status")
@@ -346,7 +350,7 @@ def run_task_cmd(
     permission_mode: str = typer.Option(
         None,
         "--permission-mode",
-        help="Claude permission mode: acceptEdits | auto | bypassPermissions",
+        help="Claude permission mode: default | plan | acceptEdits | bypassPermissions",
     ),
     allow_dirty: bool = typer.Option(
         False,
@@ -366,7 +370,7 @@ def run_next_cmd(
     permission_mode: str = typer.Option(
         None,
         "--permission-mode",
-        help="Claude permission mode: acceptEdits | auto | bypassPermissions",
+        help="Claude permission mode: default | plan | acceptEdits | bypassPermissions",
     ),
     allow_dirty: bool = typer.Option(
         False,

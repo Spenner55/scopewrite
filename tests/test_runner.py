@@ -15,7 +15,7 @@ from scopewrite.runner import (
     VALID_PERMISSION_MODES,
     ClaudeCodeAdapter,
     CodexAdapter,
-    _console_approval_prompt,
+    _make_console_approval_prompt,
     _get_adapter,
     _record_run_finish,
     _record_run_start,
@@ -116,6 +116,17 @@ class TestClaudeCodeAdapter:
         cmd = adapter.build_command("prompt", Path("/tmp"))
         assert "--model" not in cmd
 
+    def test_build_command_passes_permission_mode(self):
+        adapter = ClaudeCodeAdapter()
+        cmd = adapter.build_command("prompt", Path("/tmp"), permission_mode="acceptEdits")
+        assert cmd[cmd.index("--permission-mode") + 1] == "acceptEdits"
+
+    def test_build_command_maps_auto_alias_to_default(self):
+        adapter = ClaudeCodeAdapter()
+        cmd = adapter.build_command("prompt", Path("/tmp"), permission_mode="auto")
+        assert cmd[cmd.index("--permission-mode") + 1] == "default"
+        assert "auto" not in cmd
+
     def test_check_available_uses_configured_cmd(self):
         adapter = ClaudeCodeAdapter(cmd="/custom/claude")
         with patch("subprocess.run") as mock_run:
@@ -164,9 +175,13 @@ class TestGetAdapter:
 
 class TestValidPermissionModes:
     def test_contains_expected_modes(self):
+        assert "default" in VALID_PERMISSION_MODES
+        assert "plan" in VALID_PERMISSION_MODES
         assert "acceptEdits" in VALID_PERMISSION_MODES
-        assert "auto" in VALID_PERMISSION_MODES
         assert "bypassPermissions" in VALID_PERMISSION_MODES
+
+    def test_keeps_auto_alias_for_backward_compat(self):
+        assert "auto" in VALID_PERMISSION_MODES
 
     def test_does_not_contain_invalid(self):
         assert "foobar" not in VALID_PERMISSION_MODES
@@ -396,6 +411,50 @@ class TestRunTask:
         row = conn.execute("SELECT status FROM tasks WHERE task_id = 'p1-t1'").fetchone()
         conn.close()
         assert row["status"] == "done"
+
+    def test_keyboardinterrupt_finalizes_run(self, tmp_path):
+        """A KeyboardInterrupt mid-run (not an Exception) must still close the run row."""
+        _setup_project(tmp_path)
+        with (
+            patch("scopewrite.runner.ClaudeCodeAdapter.check_available", return_value=True),
+            patch("scopewrite.runner.run_agent_process", side_effect=KeyboardInterrupt()),
+        ):
+            with pytest.raises(KeyboardInterrupt):
+                run_task(tmp_path, "p1-t1")
+
+        from scopewrite.db.schema import connect
+        conn = connect(tmp_path)
+        run = conn.execute("SELECT status, exit_code FROM runs").fetchone()
+        task = conn.execute("SELECT status FROM tasks WHERE task_id = 'p1-t1'").fetchone()
+        conn.close()
+        assert run["status"] == "failed"
+        assert run["exit_code"] == 130
+        # task is failed (not stuck in_progress)
+        assert task["status"] == "failed"
+
+    def test_run_task_recovers_prior_stale_run(self, tmp_path):
+        """A leftover 'running' row from a crashed run is recovered before the new run."""
+        _setup_project(tmp_path)
+        from scopewrite.db.schema import connect, db_transaction
+        with db_transaction(tmp_path) as conn:
+            conn.execute(
+                "INSERT INTO runs (task_id, agent, status) VALUES ('p1-t1', 'claude-code', 'running')"
+            )
+            conn.execute("UPDATE tasks SET status = 'in_progress' WHERE task_id = 'p1-t1'")
+
+        with (
+            patch("scopewrite.runner.ClaudeCodeAdapter.check_available", return_value=True),
+            self._patch_run(["ok\n"], returncode=0),
+        ):
+            run_task(tmp_path, "p1-t1")
+
+        conn = connect(tmp_path)
+        rows = conn.execute("SELECT status, exit_code FROM runs ORDER BY id").fetchall()
+        conn.close()
+        # First (stale) run recovered to failed/130; new run done.
+        assert rows[0]["status"] == "failed"
+        assert rows[0]["exit_code"] == 130
+        assert rows[1]["status"] == "done"
 
     def test_run_task_invalid_permission_mode(self, tmp_path):
         _setup_project(tmp_path)
@@ -746,10 +805,12 @@ class TestRunTaskApprovalBridge:
 
 
 # ---------------------------------------------------------------------------
-# _console_approval_prompt tests
+# _make_console_approval_prompt tests
 # ---------------------------------------------------------------------------
 
 class TestConsoleApprovalPrompt:
+    """Tests for the select-based console approval prompt factory."""
+
     def _req(self, **kwargs) -> ApprovalRequest:
         defaults = dict(
             agent="claude-code",
@@ -763,47 +824,77 @@ class TestConsoleApprovalPrompt:
         defaults.update(kwargs)
         return ApprovalRequest(**defaults)
 
-    def test_yes_returns_true(self, capsys, monkeypatch):
-        monkeypatch.setattr("builtins.input", lambda _: "y")
-        assert _console_approval_prompt(self._req()) is True
+    def _make_prompt(self, answer: str, timeout: int = 5):
+        """Return a prompt function pre-wired with a mocked select and stdin readline."""
+        import io
+        fake_stdin = io.StringIO(answer + "\n")
+        return _make_console_approval_prompt(timeout), fake_stdin
 
-    def test_no_returns_false(self, capsys, monkeypatch):
-        monkeypatch.setattr("builtins.input", lambda _: "n")
-        assert _console_approval_prompt(self._req()) is False
+    def test_yes_returns_true(self, monkeypatch):
+        import io
+        monkeypatch.setattr("select.select", lambda r, w, x, t: (r, [], []))
+        monkeypatch.setattr("sys.stdin", io.StringIO("y\n"))
+        prompt = _make_console_approval_prompt(5)
+        assert prompt(self._req()) is True
 
-    def test_empty_returns_false(self, capsys, monkeypatch):
-        monkeypatch.setattr("builtins.input", lambda _: "")
-        assert _console_approval_prompt(self._req()) is False
+    def test_no_returns_false(self, monkeypatch):
+        import io
+        monkeypatch.setattr("select.select", lambda r, w, x, t: (r, [], []))
+        monkeypatch.setattr("sys.stdin", io.StringIO("n\n"))
+        prompt = _make_console_approval_prompt(5)
+        assert prompt(self._req()) is False
+
+    def test_empty_returns_false(self, monkeypatch):
+        import io
+        monkeypatch.setattr("select.select", lambda r, w, x, t: (r, [], []))
+        monkeypatch.setattr("sys.stdin", io.StringIO("\n"))
+        prompt = _make_console_approval_prompt(5)
+        assert prompt(self._req()) is False
 
     def test_output_includes_agent_and_risk(self, capsys, monkeypatch):
-        monkeypatch.setattr("builtins.input", lambda _: "n")
-        _console_approval_prompt(self._req())
+        import io
+        monkeypatch.setattr("select.select", lambda r, w, x, t: (r, [], []))
+        monkeypatch.setattr("sys.stdin", io.StringIO("n\n"))
+        prompt = _make_console_approval_prompt(5)
+        prompt(self._req())
         out = capsys.readouterr().out
         assert "claude-code" in out
         assert "elevated" in out
 
     def test_output_shows_policy_reason_instead_of_risk(self, capsys, monkeypatch):
-        monkeypatch.setattr("builtins.input", lambda _: "n")
-        _console_approval_prompt(self._req(policy_reason="npm package install"))
+        import io
+        monkeypatch.setattr("select.select", lambda r, w, x, t: (r, [], []))
+        monkeypatch.setattr("sys.stdin", io.StringIO("n\n"))
+        prompt = _make_console_approval_prompt(5)
+        prompt(self._req(policy_reason="npm package install"))
         out = capsys.readouterr().out
         assert "npm package install" in out
         assert "elevated" not in out
 
     def test_output_includes_command(self, capsys, monkeypatch):
-        monkeypatch.setattr("builtins.input", lambda _: "n")
-        _console_approval_prompt(self._req(command="pip install requests"))
+        import io
+        monkeypatch.setattr("select.select", lambda r, w, x, t: (r, [], []))
+        monkeypatch.setattr("sys.stdin", io.StringIO("n\n"))
+        prompt = _make_console_approval_prompt(5)
+        prompt(self._req(command="pip install requests"))
         out = capsys.readouterr().out
         assert "pip install requests" in out
 
     def test_output_includes_cwd_when_set(self, capsys, monkeypatch):
-        monkeypatch.setattr("builtins.input", lambda _: "n")
-        _console_approval_prompt(self._req(cwd="/some/path"))
+        import io
+        monkeypatch.setattr("select.select", lambda r, w, x, t: (r, [], []))
+        monkeypatch.setattr("sys.stdin", io.StringIO("n\n"))
+        prompt = _make_console_approval_prompt(5)
+        prompt(self._req(cwd="/some/path"))
         out = capsys.readouterr().out
         assert "/some/path" in out
 
     def test_no_cwd_in_output_when_none(self, capsys, monkeypatch):
-        monkeypatch.setattr("builtins.input", lambda _: "n")
-        _console_approval_prompt(self._req(cwd=None))
+        import io
+        monkeypatch.setattr("select.select", lambda r, w, x, t: (r, [], []))
+        monkeypatch.setattr("sys.stdin", io.StringIO("n\n"))
+        prompt = _make_console_approval_prompt(5)
+        prompt(self._req(cwd=None))
         out = capsys.readouterr().out
         assert "Working directory" not in out
 
@@ -816,17 +907,47 @@ class TestCodexAdapter:
     def test_name(self):
         assert CodexAdapter().name == "codex"
 
-    def test_build_command_includes_prompt(self):
+    def test_build_command_uses_codex_exec(self):
         adapter = CodexAdapter()
         cmd = adapter.build_command("do the thing", Path("/tmp/proj"))
         assert cmd[0] == "codex"
-        assert "do the thing" in cmd
+        assert cmd[1] == "exec"
+        assert "--skip-git-repo-check" in cmd
+        assert cmd[-1] == "do the thing"
 
-    def test_build_command_includes_approval_policy(self):
+    def test_build_command_accept_edits_uses_workspace_write(self):
         adapter = CodexAdapter()
+        cmd = adapter.build_command("prompt", Path("/tmp"), permission_mode="acceptEdits")
+        assert cmd[cmd.index("--sandbox") + 1] == "workspace-write"
+        assert "approval_policy=on-request" not in cmd
+        assert "--dangerously-bypass-approvals-and-sandbox" not in cmd
+
+    def test_build_command_default_mode_requests_approval(self):
+        adapter = CodexAdapter()
+        cmd = adapter.build_command("prompt", Path("/tmp"), permission_mode="default")
+        assert cmd[cmd.index("--sandbox") + 1] == "workspace-write"
+        assert "approval_policy=on-request" in cmd
+
+    def test_build_command_auto_alias_requests_approval(self):
+        adapter = CodexAdapter()
+        cmd = adapter.build_command("prompt", Path("/tmp"), permission_mode="auto")
+        assert "approval_policy=on-request" in cmd
+
+    def test_build_command_bypass_skips_sandbox(self):
+        adapter = CodexAdapter()
+        cmd = adapter.build_command("prompt", Path("/tmp"), permission_mode="bypassPermissions")
+        assert "--dangerously-bypass-approvals-and-sandbox" in cmd
+        assert "--sandbox" not in cmd
+
+    def test_build_command_includes_model(self):
+        adapter = CodexAdapter(model="gpt-5.5")
         cmd = adapter.build_command("prompt", Path("/tmp"))
-        assert "--approval-policy" in cmd
-        assert "on-failure" in cmd
+        assert cmd[cmd.index("--model") + 1] == "gpt-5.5"
+
+    def test_build_command_no_model_flag_when_none(self):
+        adapter = CodexAdapter(model=None)
+        cmd = adapter.build_command("prompt", Path("/tmp"))
+        assert "--model" not in cmd
 
     def test_build_command_no_full_auto(self):
         adapter = CodexAdapter()
@@ -864,6 +985,11 @@ class TestGetAdapterCodex:
         adapter = _get_adapter("codex", codex_cmd="/usr/local/bin/codex")
         assert isinstance(adapter, CodexAdapter)
         assert adapter.cmd == "/usr/local/bin/codex"
+
+    def test_codex_model_threaded_through(self):
+        adapter = _get_adapter("codex", codex_model="gpt-5.5")
+        assert isinstance(adapter, CodexAdapter)
+        assert adapter.model == "gpt-5.5"
 
     def test_codex_in_valid_adapters(self):
         from scopewrite.runner import VALID_ADAPTERS

@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import subprocess
 import tempfile
+import threading
 import time
 import urllib.request
 from dataclasses import dataclass
@@ -252,6 +254,19 @@ def _stream_claude_code(system_prompt: str, user_prompt: str, cmd: str) -> Itera
             "Install it: npm install -g @anthropic-ai/claude-code"
         )
     assert proc.stdout is not None
+    assert proc.stderr is not None
+
+    # Drain stderr on a background thread to prevent pipe-buffer deadlock when
+    # the child emits >64 KB of stderr while we are still reading stdout.
+    stderr_buf = io.StringIO()
+
+    def _drain_stderr() -> None:
+        for chunk in iter(lambda: proc.stderr.read(4096), ""):  # type: ignore[union-attr]
+            stderr_buf.write(chunk)
+
+    stderr_thread = threading.Thread(target=_drain_stderr, daemon=True)
+    stderr_thread.start()
+
     start = time.time()
     spinner = Spinner("dots", style="cyan")
 
@@ -263,9 +278,9 @@ def _stream_claude_code(system_prompt: str, user_prompt: str, cmd: str) -> Itera
             yield line
 
     proc.wait()
+    stderr_thread.join()
     if proc.returncode != 0:
-        assert proc.stderr is not None
-        stderr = proc.stderr.read().strip()
+        stderr = stderr_buf.getvalue().strip()
         raise RuntimeError(f"claude exited {proc.returncode}: {stderr}")
 
 

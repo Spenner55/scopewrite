@@ -450,7 +450,15 @@ def run_agent_process(
             f"[approval requested] agent={approval_req.agent} "
             f"risk={approval_req.risk} command={approval_req.command!r}\n"
         )
-        if timeout_error is not None:
+        if timeout_error is not None and approved:
+            # Timeout but default is approve: flush the approve response and keep
+            # streaming.  Clear the error so it is not raised at the end of the run.
+            _add_chunk(
+                f"[approval auto-approved after timeout] command={approval_req.command!r}\n"
+            )
+            timeout_error = None
+        elif timeout_error is not None:
+            # Timeout with deny default: log and terminate below.
             _add_chunk(f"[approval timed out] command={approval_req.command!r}\n")
         elif approved:
             _add_chunk(f"[approval approved] command={approval_req.command!r}\n")
@@ -459,7 +467,7 @@ def run_agent_process(
         _flush_stdin(response)
         # Waiting at the prompt must not count toward the no-output stall window.
         last_output_time = time.monotonic()
-        if not approved or timeout_error is not None:
+        if not approved:
             _close_stdin()
             _terminate_process(proc)
             early_exit = True
