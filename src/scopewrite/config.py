@@ -14,8 +14,15 @@ from scopewrite.defaults import (
     BLUEPRINT_ANTHROPIC_MODEL,
     BRANCH_GENERATOR,
     COMMIT_GENERATOR,
+    CodexReasoningEffort,
     PLAN_GENERATOR,
     PLAN_ANTHROPIC_MODEL,
+    ROUTER_HIGH_CLAUDE_MODEL,
+    ROUTER_HIGH_CODEX_EFFORT,
+    ROUTER_LOW_CLAUDE_MODEL,
+    ROUTER_LOW_CODEX_EFFORT,
+    ROUTER_MEDIUM_CLAUDE_MODEL,
+    ROUTER_MEDIUM_CODEX_EFFORT,
     RUN_ADAPTER,
     RUN_CLAUDE_MODEL,
 )
@@ -80,6 +87,47 @@ class AgentConfig(BaseModel):
         return v
 
 
+class RouterTierConfig(BaseModel):
+    """Execution settings for one difficulty tier."""
+
+    # Claude Code model used when run_adapter is claude-code.
+    claude_model: str
+    # Codex model (None = Codex CLI default) and reasoning effort.
+    codex_model: Optional[str] = None
+    codex_reasoning_effort: CodexReasoningEffort = "medium"
+
+
+class RouterConfig(BaseModel):
+    """Ollama-powered task difficulty classifier and model router.
+
+    When enabled, sw run asks a local Ollama model to rate each task's
+    difficulty (low/medium/high) and routes execution to the matching tier
+    instead of the static agent.run_* models.
+    """
+
+    enabled: bool = False
+    # Classifier model; empty string means use agent.ollama_model.
+    classifier_model: str = ""
+    low: RouterTierConfig = Field(
+        default_factory=lambda: RouterTierConfig(
+            claude_model=ROUTER_LOW_CLAUDE_MODEL,
+            codex_reasoning_effort=ROUTER_LOW_CODEX_EFFORT,
+        )
+    )
+    medium: RouterTierConfig = Field(
+        default_factory=lambda: RouterTierConfig(
+            claude_model=ROUTER_MEDIUM_CLAUDE_MODEL,
+            codex_reasoning_effort=ROUTER_MEDIUM_CODEX_EFFORT,
+        )
+    )
+    high: RouterTierConfig = Field(
+        default_factory=lambda: RouterTierConfig(
+            claude_model=ROUTER_HIGH_CLAUDE_MODEL,
+            codex_reasoning_effort=ROUTER_HIGH_CODEX_EFFORT,
+        )
+    )
+
+
 class SafetyConfig(BaseModel):
     require_blueprint_approval: bool = True
     require_task_approval: bool = True
@@ -102,6 +150,7 @@ class ValidationConfig(BaseModel):
 class ScopeWriteConfig(BaseModel):
     version: str = "1"
     agent: AgentConfig = Field(default_factory=AgentConfig)
+    router: RouterConfig = Field(default_factory=RouterConfig)
     safety: SafetyConfig = Field(default_factory=SafetyConfig)
     anthropic: AnthropicConfig = Field(default_factory=AnthropicConfig)
     validation: ValidationConfig = Field(default_factory=ValidationConfig)

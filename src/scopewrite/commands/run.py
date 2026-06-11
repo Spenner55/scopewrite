@@ -70,6 +70,7 @@ def cmd_run_task(
     adapter: str,
     permission_mode: str = "acceptEdits",
     allow_dirty: bool = False,
+    route: bool | None = None,
 ) -> None:
     """Execute a specific task using an agent adapter."""
     if adapter not in VALID_ADAPTERS:
@@ -83,6 +84,9 @@ def cmd_run_task(
     _require_approved_plan(project_root)
     cfg = load_config(project_root)
 
+    # --route/--no-route overrides router.enabled from config for this run.
+    router_cfg = cfg.router if route is None else cfg.router.model_copy(update={"enabled": route})
+
     permission_mode = _ensure_safe_permission_mode(permission_mode)
 
     is_interactive = sys.stdin.isatty()
@@ -95,6 +99,9 @@ def cmd_run_task(
     elif adapter == "manual":
         console.print("  [dim yellow]Mode:[/dim yellow] [yellow]manual — prompt exported for offline execution[/yellow]")
     console.print(f"  [dim]Permission mode:[/dim] {permission_mode}")
+    if router_cfg.enabled:
+        classifier = router_cfg.classifier_model or cfg.agent.ollama_model
+        console.print(f"  [dim]Difficulty router:[/dim] enabled (classifier: {classifier})")
     if cfg.agent.run_timeout_seconds is not None:
         console.print(f"  [dim]Timeout:[/dim] {cfg.agent.run_timeout_seconds}s")
     if non_interactive:
@@ -138,6 +145,7 @@ def cmd_run_task(
             ollama_host=cfg.agent.ollama_host,
             ollama_model=cfg.agent.ollama_model,
             ollama_timeout_seconds=cfg.agent.ollama_timeout_seconds,
+            router_cfg=router_cfg,
         )
     except RuntimeError as exc:
         c.error(str(exc))
@@ -163,6 +171,7 @@ def cmd_run_next(
     adapter: str,
     permission_mode: str = "acceptEdits",
     allow_dirty: bool = False,
+    route: bool | None = None,
 ) -> None:
     """Execute the next pending task."""
     project_root = require_project_root()
@@ -175,7 +184,7 @@ def cmd_run_next(
 
     console.print(f"[dim]Next task:[/dim] [bold]{task_id}[/bold]")
     console.print()
-    cmd_run_task(task_id, adapter, permission_mode, allow_dirty=allow_dirty)
+    cmd_run_task(task_id, adapter, permission_mode, allow_dirty=allow_dirty, route=route)
 
 
 def cmd_run_list() -> None:
