@@ -15,10 +15,10 @@ from scopewrite.console import console
 from scopewrite.git_utils import git_commit_paths_if_changed
 from scopewrite.planner import (
     is_plan_approved,
-    list_scoped_plans,
     load_plan,
     load_scoped_plan,
     resolve_scoped_plan_path,
+    scoped_plan_for_task,
 )
 from scopewrite.scanner import load_scan_result
 from scopewrite.state import STATE_DIR
@@ -188,21 +188,10 @@ def cmd_task_approve(task_id: Optional[str], all_tasks: bool = False) -> None:
     c.success(f"Task '{task_id}' approved: {task.title}")
     _auto_commit(project_root, f"Task approved: {task_id}", [f"{STATE_DIR}/tasks"])
     prompts_cmd = f"sw prompts generate {task_id}"
-    scoped_rel = _scoped_plan_for_task(project_root, task_id)
+    scoped_rel = scoped_plan_for_task(project_root, task_id)
     if scoped_rel is not None:
         prompts_cmd += f" --plan {scoped_rel}"
     c.muted(f"Next: {prompts_cmd}   then  sw run task {task_id}")
-
-
-def _scoped_plan_for_task(project_root: Path, task_id: str) -> Optional[Path]:
-    """Relative path of the scoped plan containing task_id, or None for main-plan tasks."""
-    phases = load_plan(project_root) or []
-    if any(t.id == task_id for ph in phases for t in ph.tasks):
-        return None
-    for scoped in list_scoped_plans(project_root):
-        if any(t.id == task_id for ph in scoped.phases for t in ph.tasks):
-            return scoped.path.relative_to(project_root)
-    return None
 
 
 def _auto_commit(project_root: Path, message: str, paths: list[str]) -> None:

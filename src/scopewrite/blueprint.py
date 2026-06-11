@@ -459,9 +459,9 @@ def _stream_anthropic(system_prompt: str, user_prompt: str, model: str, max_toke
         raise RuntimeError(f"Anthropic API error: {exc}") from exc
 
 
-def stream_blueprint(
-    spec: BlueprintSpec,
-    intake: IntakeData,
+def stream_generation(
+    system_prompt: str,
+    user_prompt: str,
     generator: str,
     agent_cfg: "Optional[AgentConfig]" = None,
     model: "Optional[str]" = None,
@@ -469,9 +469,8 @@ def stream_blueprint(
     codex_model: Optional[str] = None,
     codex_reasoning_effort: Optional[str] = None,
 ) -> Iterator[str]:
-    """Dispatch blueprint generation to the configured backend."""
+    """Dispatch a one-shot generation to the configured backend."""
     _validate_generator(generator)
-    system_prompt = _build_system_prompt(intake)
 
     if agent_cfg is None:
         claude_cmd, codex_cmd, ollama_host, ollama_model = (
@@ -484,24 +483,47 @@ def stream_blueprint(
         ollama_model = agent_cfg.ollama_model
 
     if generator == "claude-code":
-        yield from _stream_claude_code(system_prompt, spec.prompt, claude_cmd)
+        yield from _stream_claude_code(system_prompt, user_prompt, claude_cmd)
     elif generator == "codex":
         yield from _stream_codex(
             system_prompt,
-            spec.prompt,
+            user_prompt,
             codex_cmd,
             model=codex_model,
             reasoning_effort=codex_reasoning_effort,
         )
     elif generator == "ollama":
-        yield from _stream_ollama(system_prompt, spec.prompt, ollama_host, ollama_model)
+        yield from _stream_ollama(system_prompt, user_prompt, ollama_host, ollama_model)
     else:
         if not model:
             raise RuntimeError(
                 "No model set for the 'anthropic' generator.\n"
-                "Set agent.blueprint_anthropic_model in ~/.scopewrite/config.yml or use --claude."
+                "Set the matching *_anthropic_model in ~/.scopewrite/config.yml or use --claude."
             )
-        yield from _stream_anthropic(system_prompt, spec.prompt, model, max_tokens)
+        yield from _stream_anthropic(system_prompt, user_prompt, model, max_tokens)
+
+
+def stream_blueprint(
+    spec: BlueprintSpec,
+    intake: IntakeData,
+    generator: str,
+    agent_cfg: "Optional[AgentConfig]" = None,
+    model: "Optional[str]" = None,
+    max_tokens: int = 4096,
+    codex_model: Optional[str] = None,
+    codex_reasoning_effort: Optional[str] = None,
+) -> Iterator[str]:
+    """Dispatch blueprint generation to the configured backend."""
+    yield from stream_generation(
+        _build_system_prompt(intake),
+        spec.prompt,
+        generator,
+        agent_cfg=agent_cfg,
+        model=model,
+        max_tokens=max_tokens,
+        codex_model=codex_model,
+        codex_reasoning_effort=codex_reasoning_effort,
+    )
 
 
 def save_blueprint(project_root: Path, filename: str, content: str) -> Path:

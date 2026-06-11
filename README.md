@@ -110,6 +110,30 @@ detail, and asks before running the recommended command for you — from project
 creation all the way to the guarded commit. Run it any time; it picks up
 wherever you left off.
 
+Two hands-off modes are available once a project exists:
+
+```bash
+sw guide --auto    # semi-autonomous: runs steps for you, pauses at approval gates
+sw auto            # fully autonomous: runs the whole loop until judged complete
+```
+
+`sw guide --auto` runs generate/validate/audit steps without asking, but still
+stops for the human-review gates: blueprint approval, plan approval, task
+approval — plus the prompt-review and commit confirmations inside run/commit.
+
+`sw auto` bypasses every gate (it asks once up front, or pass `--yes`) and
+keeps looping until a completion judge says the project is done:
+
+- `--judge ai` (default) — a model reads the approved blueprints and the task
+  pipeline state and returns COMPLETE/INCOMPLETE with the gaps it found
+- `--judge criteria` — acceptance commands must all pass
+  (`--acceptance-cmd "npm test"`, repeatable, or `auto.acceptance_cmds` in config)
+- `--judge none` — pipeline completion (every task committed) is enough
+
+When the judge says INCOMPLETE, the gaps are written as a follow-up blueprint,
+planned as a scoped plan, and the loop runs another iteration — up to
+`auto.max_iterations`. Judge reports land in `.scopewrite/auto/`.
+
 Create a new app with the guided flow:
 
 ```bash
@@ -536,6 +560,16 @@ router:
     claude_model: claude-opus-4-8
     codex_reasoning_effort: xhigh
 
+auto:
+  # Fully autonomous loop (sw auto).
+  completion_judge: ai        # ai | criteria | none
+  acceptance_cmds: []         # shell commands; all must exit 0 (judge: criteria)
+  acceptance_timeout_seconds: 300
+  judge_generator: ""         # empty = agent.blueprint_generator
+  judge_anthropic_model: ""   # empty = agent.blueprint_anthropic_model
+  max_iterations: 3           # plan → run → judge cycles before giving up
+  max_step_attempts: 2        # same-step retries before aborting
+
 safety:
   require_blueprint_approval: true
   require_task_approval: true
@@ -562,6 +596,7 @@ sw scan
 sw doctor
 sw status
 sw guide
+sw auto
 sw commit-msg
 sw pr-desc
 sw history

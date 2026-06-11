@@ -234,6 +234,17 @@ def has_approved_scoped_plan(project_root: Path) -> bool:
     return any(p.approved for p in list_scoped_plans(project_root))
 
 
+def scoped_plan_for_task(project_root: Path, task_id: str) -> Optional[Path]:
+    """Relative path of the scoped plan containing task_id, or None for main-plan tasks."""
+    phases = load_plan(project_root) or []
+    if any(t.id == task_id for ph in phases for t in ph.tasks):
+        return None
+    for scoped in list_scoped_plans(project_root):
+        if any(t.id == task_id for ph in scoped.phases for t in ph.tasks):
+            return scoped.path.relative_to(project_root)
+    return None
+
+
 def _scoped_phase_ids(project_root: Path) -> set[str]:
     """Phase ids belonging to any scoped plan (excluded from main-plan DB resets)."""
     ids: set[str] = set()

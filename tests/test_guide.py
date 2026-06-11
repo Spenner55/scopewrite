@@ -184,3 +184,84 @@ def test_guide_command_is_registered():
 
     registered = {cmd.name for cmd in app.registered_commands}
     assert "guide" in registered
+
+
+def _next(root):
+    return next_step(root, load_config(root))
+
+
+def test_gate_flags_mark_only_approval_steps(project):
+    """Semi-autonomous mode pauses exactly at the human-review approval steps."""
+    root = project
+    _write_intake(root)
+    assert _next(root).gate is False  # blueprint-generate
+
+    save_blueprint(root, "product.md", "# Product")
+    assert _next(root).gate is True  # blueprint-approve
+
+    _approve_blueprint(root, "product.md")
+    assert _next(root).gate is False  # plan-generate
+
+    save_plan(root, _plan_phases())
+    assert _next(root).gate is True  # plan-approve
+
+    approve_plan(root)
+    assert _next(root).gate is False  # task-create
+
+    create_tasks_from_plan(root, _plan_phases(), scan_result=None)
+    step = _next(root)
+    assert step.gate is True  # task-approve
+    assert step.task_id == _TASK_ID
+
+    approve_task(root, _TASK_ID)
+    for expected_stage in ("prompt", "run"):
+        step = _next(root)
+        assert step.stage == expected_stage
+        assert step.gate is False
+        assert step.task_id == _TASK_ID
+        if expected_stage == "prompt":
+            save_task_prompt(root, _PHASE_ID, _TASK_ID, "Do the task.")
+
+    _set_task_done(root)
+    _record_validation(root, "passed")
+    _record_audit(root, "pass")
+    step = _next(root)
+    assert step.stage == "commit"
+    # Run and commit rely on their internal safety confirmations, not the gate.
+    assert step.gate is False
+    assert step.task_id == _TASK_ID
+
+
+def test_prompt_step_passes_scoped_plan(project):
+    """Tasks from a scoped plan get their --plan threaded into prompt generation."""
+    from scopewrite.planner import approve_scoped_plan, save_scoped_plan
+
+    root = project
+    _write_intake(root)
+    save_blueprint(root, "product.md", "# Product")
+    _approve_blueprint(root, "product.md")
+    save_plan(root, _plan_phases())
+    approve_plan(root)
+    create_tasks_from_plan(root, _plan_phases(), scan_result=None)
+    approve_task(root, _TASK_ID)
+    save_task_prompt(root, _PHASE_ID, _TASK_ID, "Do the task.")
+    _set_task_done(root)
+    _record_validation(root, "passed")
+    _record_audit(root, "pass")
+    _record_commit(root)
+
+    scoped_phases = [
+        PlanPhase(
+            id="extra-p1",
+            title="Extra",
+            tasks=[PlanTask(id="extra-p1-t1", title="Extra task")],
+        )
+    ]
+    plan_path = save_scoped_plan(root, scoped_phases, source_blueprint="extra.md")
+    approve_scoped_plan(root, plan_path)
+    create_tasks_from_plan(root, scoped_phases, scan_result=None)
+    approve_task(root, "extra-p1-t1")
+
+    step = _next(root)
+    assert step.key == "prompt-generate:extra-p1-t1"
+    assert "--plan .scopewrite/plans/extra.yml" in step.command
