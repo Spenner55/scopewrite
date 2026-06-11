@@ -9,7 +9,18 @@ coverage/
 prisma/migrations/
 
 # ScopeWrite local execution state — do not commit
-# Source-controlled planning artifacts (.scopewrite/blueprints/, plan.yml, intake.yml) are kept.
+# Source-controlled planning artifacts (.scopewrite/blueprints/, plans/, tasks/,
+# plan.yml, intake.yml, project-profile.yml, config.yml) are kept.
 .scopewrite/state.db
 .scopewrite/transcripts/
 .scopewrite/prompts/
+.scopewrite/history.jsonl
+.scopewrite/runs/
+.scopewrite/validations/
+.scopewrite/audits/
+.scopewrite/diffs/
+.scopewrite/commit-messages/
+.scopewrite/pr-descriptions/
+.scopewrite/manual-exports/
+.scopewrite/scan-result.yml
+.scopewrite/plan-raw.txt

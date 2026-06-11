@@ -15,11 +15,22 @@ from typing import Any, Optional
 from scopewrite.db.schema import connect
 
 # Paths that should not land in a commit without deliberate intent.
-# blueprints/, plan.yml, and intake.yml are source-controlled planning artifacts.
+# blueprints/, plans/, tasks/, plan.yml, and intake.yml are source-controlled
+# planning artifacts; everything here is local execution state.
 _LOCAL_STATE_GLOBS = (
     ".scopewrite/state.db",
     ".scopewrite/transcripts/",
     ".scopewrite/prompts/",
+    ".scopewrite/history.jsonl",
+    ".scopewrite/runs/",
+    ".scopewrite/validations/",
+    ".scopewrite/audits/",
+    ".scopewrite/diffs/",
+    ".scopewrite/commit-messages/",
+    ".scopewrite/pr-descriptions/",
+    ".scopewrite/manual-exports/",
+    ".scopewrite/scan-result.yml",
+    ".scopewrite/plan-raw.txt",
 )
 
 
@@ -518,12 +529,14 @@ def git_commit_paths_if_changed(project_root: Path, paths: list[str], message: s
 
 
 def _extract_sha(commit_output: str) -> str:
-    """Parse short SHA from git commit output like '[branch abc1234] message'."""
+    """Parse short SHA from output like '[branch abc1234] message' or
+    '[branch (root-commit) abc1234] message'."""
     for line in commit_output.splitlines():
         if line.startswith("["):
-            parts = line.split()
-            if len(parts) >= 2:
-                return parts[1].rstrip("]")
+            for part in line.split()[1:]:
+                if part.startswith("("):
+                    continue
+                return part.rstrip("]")
     return ""
 
 
@@ -593,9 +606,27 @@ def default_commit_message(task_id: str, task_title: str) -> str:
 
 
 def _call_ollama(prompt: str, host: str, model: str, timeout_seconds: int = 300) -> str:
-    """Blocking Ollama call. Returns the response text."""
+    """Blocking Ollama call. Returns the response text.
+
+    Thinking is disabled: these calls want short literal outputs (branch names,
+    commit messages), and a thinking model can exhaust its output budget on the
+    'thinking' field and return an empty response.
+    """
     url = f"{host.rstrip('/')}/api/generate"
-    payload = json.dumps({"model": model, "prompt": prompt, "stream": False}).encode()
+    base = {"model": model, "prompt": prompt, "stream": False}
+    try:
+        return _ollama_generate(url, {**base, "think": False}, host, model, timeout_seconds)
+    except RuntimeError as exc:
+        # Older Ollama servers reject the 'think' field; retry without it.
+        if "HTTP 400" in str(exc) and "think" in str(exc).lower():
+            return _ollama_generate(url, base, host, model, timeout_seconds)
+        raise
+
+
+def _ollama_generate(
+    url: str, payload_data: dict[str, object], host: str, model: str, timeout_seconds: int
+) -> str:
+    payload = json.dumps(payload_data).encode()
     req = urllib.request.Request(url, data=payload, headers={"Content-Type": "application/json"})
     try:
         with urllib.request.urlopen(req, timeout=timeout_seconds) as resp:
@@ -605,7 +636,8 @@ def _call_ollama(prompt: str, host: str, model: str, timeout_seconds: int = 300)
     except (TimeoutError, socket.timeout) as exc:
         raise RuntimeError(
             f"Ollama timed out after {timeout_seconds}s waiting for a response from {url}. "
-            f"The request was sent with model={model!r} and prompt_chars={len(prompt)}; "
+            f"The request was sent with model={model!r} and "
+            f"prompt_chars={len(str(payload_data.get('prompt', '')))}; "
             "Ollama may still have been loading the model or generating."
         ) from exc
     except urllib.error.HTTPError as exc:

@@ -372,7 +372,7 @@ ScopeWrite stores local state in `.scopewrite/`:
   history.jsonl
 ```
 
-Planning artifacts such as blueprints, tasks, and plans are intentionally readable and reviewable. Transcripts and generated prompt files can become large or sensitive; the scaffolded `.gitignore` excludes transient local state such as transcripts and prompts.
+Planning artifacts such as blueprints, tasks, and plans are intentionally readable, reviewable, and committed to git (blueprint, plan, and task commands auto-commit them). Execution records can become large or sensitive; the scaffolded `.gitignore` excludes local execution state — `state.db`, transcripts, prompts, `history.jsonl`, runs, validations, audits, commit-message and PR-description artifacts — and `sw commit task` excludes the same paths unless `--include-state` is passed.
 
 ## Configuration
 

@@ -171,9 +171,9 @@ def cmd_commit_task(
         c.error(str(exc))
         raise typer.Exit(1) from exc
 
-    sha_display = f" [{sha}]" if sha else ""
+    sha_display = f" \\[{sha}]" if sha else ""
     c.success(f"Committed{sha_display}: {message}")
-    c.muted("Next: sw run next  or  sw validate run")
+    c.muted("Next: sw run next   (or sw status to review progress)")
 
 
 def cmd_commit_list() -> None:
@@ -188,7 +188,7 @@ def cmd_commit_list() -> None:
     c.rule("Commit History")
     console.print()
     for commit in commits:
-        sha_display = f"[dim][{commit['sha']}][/dim]" if commit["sha"] else ""
+        sha_display = f"[dim]\\[{commit['sha']}][/dim]" if commit["sha"] else ""
         ts = commit["created_at"][:19] if commit["created_at"] else "—"
         console.print(
             f"  [bold]{commit['task_id']}[/bold]"

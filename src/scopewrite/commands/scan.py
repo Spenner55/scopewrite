@@ -8,6 +8,8 @@ import typer
 import yaml
 
 from scopewrite import console as c
+from scopewrite.console import console
+from scopewrite.planner import is_plan_approved
 from scopewrite.scanner import scan_repo, save_scan_result
 from scopewrite.state import STATE_DIR, PROFILE_FILE, find_project_root, load_profile
 
@@ -69,7 +71,19 @@ def cmd_scan() -> None:
             _update_profile_stack(project_root, result.stack_guess)
             c.success(f"Profile stack updated to {result.stack_guess}.")
 
-    c.muted("\nRun [bold]sw task create[/bold] to define your first task.")
+    console.print()
+    if is_plan_approved(project_root):
+        c.muted("Next: [bold]sw task create[/bold]  (create task files from the approved plan)")
+    elif (project_root / STATE_DIR / "intake.yml").exists():
+        c.muted(
+            "Next: [bold]sw blueprint generate[/bold], then "
+            "[bold]sw blueprint approve --all[/bold] and [bold]sw plan generate[/bold]."
+        )
+    else:
+        c.muted(
+            "Next: [bold]sw blueprint generate[/bold] needs [bold].scopewrite/intake.yml[/bold] "
+            "(created by sw new / sw scaffold). Add one, then generate blueprints and a plan."
+        )
 
 
 def _update_profile_stack(project_root: Path, stack: str) -> None:

@@ -216,6 +216,6 @@ def _auto_commit(project_root: Path, message: str, paths: list[str]) -> None:
         return
 
     if sha:
-        c.success(f"Committed: {message} [{sha}]")
+        c.success(f"Committed: {message} \\[{sha}]")
     else:
         c.muted("No git changes to commit.")

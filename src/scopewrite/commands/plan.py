@@ -137,7 +137,7 @@ def cmd_plan_generate(generator: Optional[str] = None, blueprint: Optional[str] 
     elif auto_approve:
         approve_plan(project_root)
         c.success("Plan auto-approved (require_task_approval=false).")
-        c.muted("Next: sw run next  to start the first task.")
+        c.muted("Next: sw task create   (then sw prompts generate and sw run next)")
     else:
         c.muted("Review the plan, then run:")
         c.muted("  sw plan approve     (unlock agent execution)")
@@ -212,7 +212,7 @@ def cmd_plan_approve(plan: Optional[str] = None) -> None:
     task_total = sum(len(ph.tasks) for ph in phases) if phases else 0
     c.success(f"Plan approved — {len(phases) if phases else 0} phases, {task_total} tasks ready.")
     _auto_commit(project_root, "Plan added", [f"{STATE_DIR}/plan.yml"])
-    c.muted("Next: sw run next  to start the first task.")
+    c.muted("Next: sw task create   (then sw task approve, sw prompts generate, sw run next)")
 
 
 def _auto_commit(project_root: Path, message: str, paths: list[str]) -> None:
@@ -223,6 +223,6 @@ def _auto_commit(project_root: Path, message: str, paths: list[str]) -> None:
         return
 
     if sha:
-        c.success(f"Committed: {message} [{sha}]")
+        c.success(f"Committed: {message} \\[{sha}]")
     else:
         c.muted("No git changes to commit.")

@@ -47,4 +47,4 @@ def cmd_commit_msg(task_id: str, use_ollama: bool, force: bool = False) -> None:
     c.muted(f"Source: {result.source}")
     c.muted(f"Saved:  {result.artifact_path}")
     console.print()
-    c.muted("Next: sw pr-desc " + task_id)
+    c.muted(f"Next: sw commit task {task_id}   (optional: sw pr-desc {task_id})")
