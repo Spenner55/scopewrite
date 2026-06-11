@@ -283,10 +283,13 @@ def task_show(
 
 @task_app.command("approve")
 def task_approve(
-    task_id: str = typer.Argument(..., help="Task ID to approve (e.g. p1-t1)"),
+    task_id: str = typer.Argument(None, help="Task ID to approve (e.g. p1-t1)"),
+    all_tasks: bool = typer.Option(
+        False, "--all", help="Approve all pending tasks at once."
+    ),
 ) -> None:
-    """Approve a task to unlock it for agent execution."""
-    cmd_task_approve(task_id)
+    """Approve a task (or all tasks with --all) to unlock it for agent execution."""
+    cmd_task_approve(task_id, all_tasks)
 
 
 @prompts_app.command("generate")

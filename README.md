@@ -13,10 +13,10 @@ can change code or history has a human approval gate.
 
 ```text
   scaffold / init      blueprint        plan          task          prompt
-  ┌──────────────┐   ┌──────────┐   ┌────────┐   ┌──────────┐   ┌──────────┐
-  │ new project  │──▶│ generate │──▶│ generate │─▶│  create  │──▶│ generate │──┐
+  ┌──────────────┐   ┌──────────┐   ┌──────────┐   ┌──────────┐   ┌──────────┐
+  │ new project  │──▶│ generate │──▶│ generate │──▶│  create  │──▶│ generate │──┐
   │ or existing  │   │ approve  │   │ approve  │   │  approve │   │          │  │
-  └──────────────┘   └──────────┘   └────────┘   └──────────┘   └──────────┘  │
+  └──────────────┘   └──────────┘   └──────────┘   └──────────┘   └──────────┘  │
                                                                                ▼
         commit            pr-desc           audit          validate          run
    ┌──────────────┐   ┌────────────┐   ┌──────────┐   ┌────────────┐   ┌──────────┐
@@ -141,7 +141,7 @@ cd my-demo-app
 
 # 1. Blueprints: generate, review on disk, approve
 sw blueprint generate
-sw blueprint approve --all
+sw blueprint approve --all        # or approve one: sw blueprint approve product.md
 
 # 2. Plan: generate, then approve
 sw plan generate
@@ -149,7 +149,7 @@ sw plan approve
 
 # 3. Tasks: create files, review, approve the one you want to run
 sw task create
-sw task approve p1-t1
+sw task approve p1-t1             # or approve all: sw task approve --all
 
 # 4. Prompt: turn the task into an agent prompt
 sw prompt generate p1-t1
@@ -203,10 +203,12 @@ sw blueprint generate --codex
 sw blueprint generate --codex --codex-model gpt-5.5 --codex-reasoning-effort high
 ```
 
-Review the generated files in `.scopewrite/blueprints/`, then approve them:
+Review the generated files in `.scopewrite/blueprints/`, then approve them. You can
+approve every blueprint at once, or approve them one at a time by filename:
 
 ```bash
-sw blueprint approve --all
+sw blueprint approve --all          # approve all generated blueprints
+sw blueprint approve product.md     # approve a single blueprint by filename
 ```
 
 ### 2. Generate And Approve A Plan
@@ -242,7 +244,8 @@ Approving a scoped plan syncs its phases and tasks into the state database, so s
 sw task create
 sw task list
 sw task show p1-t1
-sw task approve p1-t1
+sw task approve p1-t1               # approve a single task by ID
+sw task approve --all              # approve all pending tasks at once
 ```
 
 Task files live in `.scopewrite/tasks/`. They are intended to be reviewed and edited before execution. A task can define its goal, allowed files, forbidden files, validation commands, risk level, non-goals, and audit checklist.

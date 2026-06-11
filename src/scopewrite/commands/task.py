@@ -150,9 +150,34 @@ def cmd_task_show(task_id: str) -> None:
     console.print(yaml.dump(task.to_dict(), default_flow_style=False, sort_keys=False))
 
 
-def cmd_task_approve(task_id: str) -> None:
-    """Mark a task as approved, unlocking it for agent execution."""
+def cmd_task_approve(task_id: Optional[str], all_tasks: bool = False) -> None:
+    """Mark one task (or all tasks with --all) as approved, unlocking them for agent execution."""
     project_root = require_project_root()
+
+    if all_tasks:
+        tasks = list_tasks(project_root)
+        if not tasks:
+            c.warn("No task files found. Run 'sw task create' to generate them from the plan.")
+            raise typer.Exit(1)
+
+        pending = [t for t in tasks if not t.approved]
+        if not pending:
+            c.muted("All tasks are already approved.")
+            return
+
+        for task in pending:
+            approve_task(project_root, task.id)
+            c.success(f"Task '{task.id}' approved: {task.title}")
+
+        console.print()
+        c.info(f"{len(pending)} task(s) approved.")
+        _auto_commit(project_root, "Tasks approved", [f"{STATE_DIR}/tasks"])
+        c.muted("Next: sw prompts generate   then  sw run")
+        return
+
+    if not task_id:
+        c.error("Provide a task ID or use --all.")
+        raise typer.Exit(1)
 
     try:
         task = approve_task(project_root, task_id)
