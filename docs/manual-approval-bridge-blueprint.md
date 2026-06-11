@@ -309,7 +309,7 @@ For the first implementation, transcript audit lines are sufficient.
 
 **Scope:**
 
-- Manual verification notes in `docs/current-state.md` or a new test notes section.
+- Manual verification notes in a dedicated test notes section.
 
 **Subtasks:**
 
