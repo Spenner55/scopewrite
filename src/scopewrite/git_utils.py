@@ -29,6 +29,7 @@ _LOCAL_STATE_GLOBS = (
     ".scopewrite/commit-messages/",
     ".scopewrite/pr-descriptions/",
     ".scopewrite/manual-exports/",
+    ".scopewrite/auto/",
     ".scopewrite/scan-result.yml",
     ".scopewrite/plan-raw.txt",
 )

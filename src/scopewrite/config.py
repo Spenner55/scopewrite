@@ -128,6 +128,34 @@ class RouterConfig(BaseModel):
     )
 
 
+class AutoConfig(BaseModel):
+    """Settings for the fully autonomous pipeline loop (sw auto)."""
+
+    # How completion is judged once the pipeline has no steps left:
+    #   ai       — ask a model whether the blueprints' demo scope is met
+    #   criteria — run acceptance_cmds from the project root; all must exit 0
+    #   none     — pipeline completion (every task committed) is enough
+    completion_judge: Literal["ai", "criteria", "none"] = "ai"
+    # Acceptance criteria commands (run with the shell from the project root).
+    acceptance_cmds: list[str] = Field(default_factory=list)
+    acceptance_timeout_seconds: int = 300
+    # Generator backend for the AI judge; empty means agent.blueprint_generator.
+    judge_generator: str = ""
+    # Model when the judge generator is 'anthropic'; empty means agent.blueprint_anthropic_model.
+    judge_anthropic_model: str = ""
+    # Max plan → run → judge cycles before sw auto gives up.
+    max_iterations: int = 3
+    # Times the same pipeline step may run without advancing before aborting.
+    max_step_attempts: int = 2
+
+    @field_validator("acceptance_timeout_seconds", "max_iterations", "max_step_attempts")
+    @classmethod
+    def _positive(cls, v: int) -> int:
+        if v <= 0:
+            raise ValueError("must be positive")
+        return v
+
+
 class SafetyConfig(BaseModel):
     require_blueprint_approval: bool = True
     require_task_approval: bool = True
@@ -150,6 +178,7 @@ class ValidationConfig(BaseModel):
 class ScopeWriteConfig(BaseModel):
     version: str = "1"
     agent: AgentConfig = Field(default_factory=AgentConfig)
+    auto: AutoConfig = Field(default_factory=AutoConfig)
     router: RouterConfig = Field(default_factory=RouterConfig)
     safety: SafetyConfig = Field(default_factory=SafetyConfig)
     anthropic: AnthropicConfig = Field(default_factory=AnthropicConfig)

@@ -5,6 +5,7 @@ from __future__ import annotations
 import typer
 
 from scopewrite.commands.audit import cmd_audit_run, cmd_audit_show
+from scopewrite.commands.auto import cmd_auto
 from scopewrite.commands.blueprint import (
     cmd_blueprint_approve,
     cmd_blueprint_generate,
@@ -156,9 +157,58 @@ def status() -> None:
 
 
 @app.command("guide")
-def guide() -> None:
+def guide(
+    auto: bool = typer.Option(
+        False,
+        "--auto",
+        help="Semi-autonomous: run steps without asking, pausing only at "
+        "approval gates (blueprint/plan/task approval, prompt review, commit).",
+    ),
+) -> None:
     """Walk the workflow step by step: explain the next step and offer to run it."""
-    cmd_guide()
+    cmd_guide(auto=auto)
+
+
+@app.command("auto")
+def auto(
+    adapter: str = typer.Option(
+        None, "--adapter", "-a", help="Agent adapter for task runs (default: agent.run_adapter)"
+    ),
+    judge: str = typer.Option(
+        None,
+        "--judge",
+        help="Completion judge: ai (model reads blueprints + task state), "
+        "criteria (acceptance commands must pass), or none "
+        "(default: auto.completion_judge)",
+    ),
+    acceptance_cmd: list[str] = typer.Option(
+        None,
+        "--acceptance-cmd",
+        "-c",
+        help="Acceptance criteria command (repeatable); implies --judge criteria",
+    ),
+    max_iterations: int = typer.Option(
+        None,
+        "--max-iterations",
+        "-n",
+        help="Max plan → run → judge cycles (default: auto.max_iterations)",
+    ),
+    yes: bool = typer.Option(
+        False, "--yes", "-y", help="Skip the confirmation that approval gates are bypassed"
+    ),
+    allow_dirty: bool = typer.Option(
+        False, "--allow-dirty", help="Skip the clean working tree check on task runs."
+    ),
+) -> None:
+    """Run the whole workflow autonomously until the project is judged complete."""
+    cmd_auto(
+        adapter=adapter,
+        judge=judge,
+        acceptance_cmds=acceptance_cmd,
+        max_iterations=max_iterations,
+        yes=yes,
+        allow_dirty=allow_dirty,
+    )
 
 
 @blueprint_app.command("generate")

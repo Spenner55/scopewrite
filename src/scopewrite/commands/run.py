@@ -31,7 +31,7 @@ def _require_approved_plan(project_root: Path) -> None:
 _HEADLESS_SAFE_MODES = {"acceptEdits", "bypassPermissions"}
 
 
-def _ensure_safe_permission_mode(permission_mode: str) -> str:
+def _ensure_safe_permission_mode(permission_mode: str, assume_yes: bool = False) -> str:
     """Warn and optionally upgrade an unsafe permission mode before a headless run."""
     if permission_mode in _HEADLESS_SAFE_MODES:
         return permission_mode
@@ -39,6 +39,9 @@ def _ensure_safe_permission_mode(permission_mode: str) -> str:
         f"  [yellow]Warning:[/yellow] Permission mode [bold]{permission_mode!r}[/bold] requires "
         "interactive approval — Claude may hang during a headless run."
     )
+    if assume_yes:
+        console.print("  [dim]Autonomous mode — switching to 'acceptEdits' for this run.[/dim]")
+        return "acceptEdits"
     enable = typer.confirm("  Enable 'acceptEdits' for this run?", default=True)
     if enable:
         return "acceptEdits"
@@ -71,8 +74,14 @@ def cmd_run_task(
     permission_mode: str = "acceptEdits",
     allow_dirty: bool = False,
     route: bool | None = None,
+    assume_yes: bool = False,
 ) -> None:
-    """Execute a specific task using an agent adapter."""
+    """Execute a specific task using an agent adapter.
+
+    assume_yes is for the fully autonomous loop (sw auto): it auto-accepts
+    the prompt review and permission-mode confirmations. Never exposed on
+    the sw run CLI.
+    """
     if adapter not in VALID_ADAPTERS:
         c.error(
             f"Unknown adapter '{adapter}'. "
@@ -87,7 +96,7 @@ def cmd_run_task(
     # --route/--no-route overrides router.enabled from config for this run.
     router_cfg = cfg.router if route is None else cfg.router.model_copy(update={"enabled": route})
 
-    permission_mode = _ensure_safe_permission_mode(permission_mode)
+    permission_mode = _ensure_safe_permission_mode(permission_mode, assume_yes=assume_yes)
 
     is_interactive = sys.stdin.isatty()
     non_interactive = not is_interactive
@@ -120,7 +129,11 @@ def cmd_run_task(
     # Prompt review gate — skipped for synthetic adapters (fake/manual), which
     # never launch a real agent.
     if cfg.safety.prompt_review_required and adapter not in SYNTHETIC_ADAPTERS:
-        _require_prompt_review(project_root, task_id, non_interactive)
+        if assume_yes:
+            console.print("  [dim]Autonomous mode — prompt review auto-approved.[/dim]")
+            console.print()
+        else:
+            _require_prompt_review(project_root, task_id, non_interactive)
 
     try:
         exit_code = run_task(

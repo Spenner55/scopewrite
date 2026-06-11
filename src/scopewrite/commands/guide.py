@@ -22,7 +22,7 @@ from scopewrite.blueprint import load_intake
 from scopewrite.config import ScopeWriteConfig, load_config
 from scopewrite.console import console
 from scopewrite.db.schema import connect
-from scopewrite.planner import is_plan_approved
+from scopewrite.planner import is_plan_approved, scoped_plan_for_task
 from scopewrite.prompt_gen import load_task_prompt
 from scopewrite.state import find_project_root, is_initialized
 from scopewrite.tasks import task_file_path
@@ -44,6 +44,11 @@ class GuideStep:
     # Stop the guide loop after this step runs (e.g. sw new creates a
     # project in a subdirectory the guide can't follow into).
     terminal: bool = False
+    # Human approval gate: semi-autonomous mode (sw guide --auto) still asks
+    # before running these; everything else runs without confirmation.
+    gate: bool = False
+    # Task this step operates on, when it is a per-task step.
+    task_id: Optional[str] = None
 
 
 def _rows(root: Path, sql: str, params: tuple[object, ...] = ()) -> list[sqlite3.Row]:
@@ -154,6 +159,7 @@ def _blueprint_step(root: Path) -> Optional[GuideStep]:
                 "Approve one at a time with [bold]sw blueprint approve <name>[/bold], or all at once.",
             ],
             action=lambda: _call_blueprint_approve(),
+            gate=True,
         )
     return None
 
@@ -189,6 +195,7 @@ def _plan_step(root: Path) -> Optional[GuideStep]:
                 "Use [bold]sw plan list[/bold] to see the phases and tasks at a glance.",
             ],
             action=lambda: _call_plan_approve(),
+            gate=True,
         )
     return None
 
@@ -213,22 +220,32 @@ def _task_step(root: Path, cfg: ScopeWriteConfig, task: sqlite3.Row) -> Optional
                 "Tip: [bold]sw task approve --all[/bold] approves every pending task at once.",
             ],
             action=lambda: _call_task_approve(task_id),
+            gate=True,
+            task_id=task_id,
         )
 
     phase_id = str(task["phase_id"])
     if load_task_prompt(root, phase_id, task_id) is None:
+        # Tasks from a scoped plan need their plan passed through so the
+        # prompt is built from the right blueprint context.
+        scoped_rel = scoped_plan_for_task(root, task_id)
+        plan_arg = str(scoped_rel) if scoped_rel is not None else None
+        command = f"sw prompt generate {task_id}"
+        if plan_arg:
+            command += f" --plan {plan_arg}"
         return GuideStep(
             key=f"prompt-generate:{task_id}",
             stage="prompt",
             title=f"Generate the agent prompt for {task_id}",
-            command=f"sw prompt generate {task_id}",
+            command=command,
             detail=[
                 f"Builds the full agent prompt for {label}",
                 "from the task YAML plus blueprint and plan context, and writes it",
                 "under [bold].scopewrite/prompts/[/bold]. You can read it before running with",
                 f"[bold]sw prompt show {task_id}[/bold].",
             ],
-            action=lambda: _call_prompt_generate(task_id),
+            action=lambda: _call_prompt_generate(task_id, plan_arg),
+            task_id=task_id,
         )
 
     if task["status"] != "done":
@@ -250,6 +267,7 @@ def _task_step(root: Path, cfg: ScopeWriteConfig, task: sqlite3.Row) -> Optional
             command=f"sw run task {task_id}",
             detail=detail,
             action=lambda: _call_run_task(cfg, task_id),
+            task_id=task_id,
         )
 
     latest_validation = _rows(
@@ -272,6 +290,7 @@ def _task_step(root: Path, cfg: ScopeWriteConfig, task: sqlite3.Row) -> Optional
             command=f"sw validate run {task_id}",
             detail=detail,
             action=lambda: _call_validate_run(task_id),
+            task_id=task_id,
         )
 
     audit = load_latest_audit(root, task_id)
@@ -291,6 +310,7 @@ def _task_step(root: Path, cfg: ScopeWriteConfig, task: sqlite3.Row) -> Optional
             command=f"sw audit run {task_id}",
             detail=detail,
             action=lambda: _call_audit_run(task_id),
+            task_id=task_id,
         )
 
     committed = _rows(root, "SELECT 1 FROM commits WHERE task_id = ? LIMIT 1", (task_id,))
@@ -309,6 +329,7 @@ def _task_step(root: Path, cfg: ScopeWriteConfig, task: sqlite3.Row) -> Optional
                 "generate commit-message and PR-description artifacts to reuse.",
             ],
             action=lambda: _call_commit_task(task_id),
+            task_id=task_id,
         )
 
     return None
@@ -355,10 +376,10 @@ def _call_task_approve(task_id: str) -> None:
     cmd_task_approve(task_id, False)
 
 
-def _call_prompt_generate(task_id: str) -> None:
+def _call_prompt_generate(task_id: str, plan: Optional[str] = None) -> None:
     from scopewrite.commands.prompts import cmd_prompts_generate
 
-    cmd_prompts_generate(task_id)
+    cmd_prompts_generate(task_id, plan=plan)
 
 
 def _call_run_task(cfg: ScopeWriteConfig, task_id: str) -> None:
@@ -456,10 +477,19 @@ def _call_new() -> None:
     cmd_new(idea=None, from_blueprint=None)
 
 
-def cmd_guide() -> None:
-    """Detect where the project is in the workflow and guide the next steps."""
+def cmd_guide(auto: bool = False) -> None:
+    """Detect where the project is in the workflow and guide the next steps.
+
+    With auto=True (sw guide --auto), non-gate steps run without asking;
+    only human approval gates (blueprint/plan/task approval) still confirm.
+    Steps with their own internal safety prompts (run, commit) keep them.
+    """
     interactive = sys.stdin.isatty()
     prev_key: Optional[str] = None
+
+    if auto and interactive:
+        c.info("Semi-autonomous mode: steps run automatically; approval gates still ask.")
+        console.print()
 
     while True:
         root = find_project_root(Path.cwd())
@@ -496,7 +526,9 @@ def cmd_guide() -> None:
             c.muted("or re-run 'sw guide' from a terminal to have it run for you.")
             return
 
-        if not typer.confirm("Run this command now?", default=True):
+        if auto and not step.gate:
+            c.muted("Running automatically (semi-autonomous mode).")
+        elif not typer.confirm("Run this command now?", default=True):
             c.muted(f"Okay — when you're ready, run: {step.command}")
             c.muted("Then re-run 'sw guide' to pick up where you left off.")
             return
