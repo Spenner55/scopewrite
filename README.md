@@ -99,6 +99,17 @@ hatch run typecheck
 
 ## Quick Start
 
+Not sure what to run next? Let ScopeWrite drive:
+
+```bash
+sw guide
+```
+
+`sw guide` detects where you are in the workflow, explains the next step in
+detail, and asks before running the recommended command for you — from project
+creation all the way to the guarded commit. Run it any time; it picks up
+wherever you left off.
+
 Create a new app with the guided flow:
 
 ```bash
@@ -550,6 +561,7 @@ sw scaffold
 sw scan
 sw doctor
 sw status
+sw guide
 sw commit-msg
 sw pr-desc
 sw history
