@@ -20,15 +20,18 @@ from scopewrite.agent_process import (
     UnknownPromptError,
     run_agent_process,
 )
+from scopewrite.config import RouterConfig
 from scopewrite.db.schema import connect, db_transaction, recover_stale_runs
 from scopewrite.git_utils import (
     ensure_phase_branch,
+    get_task_title,
     get_working_tree_changes,
     is_working_tree_clean,
 )
 from scopewrite.ledger import record as _ledger_record
 from scopewrite.prompt_gen import list_generated_prompts, load_task_prompt
 from scopewrite.redaction import redact, truncate_transcript
+from scopewrite.router import ROUTABLE_ADAPTERS, classify_and_route
 from scopewrite.state import STATE_DIR
 from scopewrite.tasks import load_task
 
@@ -84,9 +87,15 @@ class ClaudeCodeAdapter:
 class CodexAdapter:
     name = "codex"
 
-    def __init__(self, cmd: str = "codex", model: Optional[str] = None) -> None:
+    def __init__(
+        self,
+        cmd: str = "codex",
+        model: Optional[str] = None,
+        reasoning_effort: Optional[str] = None,
+    ) -> None:
         self.cmd = cmd
         self.model = model
+        self.reasoning_effort = reasoning_effort
 
     def check_available(self) -> bool:
         try:
@@ -115,6 +124,9 @@ class CodexAdapter:
                 cmd += ["-c", "approval_policy=on-request"]
         if self.model:
             cmd += ["--model", self.model]
+        if self.reasoning_effort:
+            # Same config override the `codex exec` blueprint/plan path uses.
+            cmd += ["-c", f"model_reasoning_effort={json.dumps(self.reasoning_effort)}"]
         cmd.append(prompt)
         return cmd
 
@@ -251,13 +263,16 @@ def _get_adapter(
     model: Optional[str] = None,
     codex_cmd: str = "codex",
     codex_model: Optional[str] = None,
+    codex_reasoning_effort: Optional[str] = None,
 ) -> AgentAdapter:
     if adapter_name not in VALID_ADAPTERS:
         raise RuntimeError(
             f"Unknown agent adapter '{adapter_name}'. Available: {', '.join(sorted(VALID_ADAPTERS))}"
         )
     if adapter_name == "codex":
-        return CodexAdapter(cmd=codex_cmd, model=codex_model)
+        return CodexAdapter(
+            cmd=codex_cmd, model=codex_model, reasoning_effort=codex_reasoning_effort
+        )
     if adapter_name == "fake":
         return FakeAdapter()
     if adapter_name == "manual":
@@ -464,6 +479,7 @@ def run_task(
     ollama_host: str = "http://localhost:11434",
     ollama_model: str = "llama3",
     ollama_timeout_seconds: int = 300,
+    router_cfg: Optional[RouterConfig] = None,
 ) -> int:
     """Execute a task using the specified agent adapter. Returns exit code."""
     if permission_mode not in VALID_PERMISSION_MODES:
@@ -522,12 +538,44 @@ def run_task(
     if prompt is None:
         raise RuntimeError(f"Prompt file missing: {prompt_path}")
 
+    codex_reasoning_effort: Optional[str] = None
+    if router_cfg is not None and router_cfg.enabled and adapter_name in ROUTABLE_ADAPTERS:
+        task_title = get_task_title(project_root, task_id) or task_id
+        decision = classify_and_route(
+            adapter_name,
+            task_title,
+            prompt,
+            router_cfg,
+            ollama_host,
+            router_cfg.classifier_model or ollama_model,
+            timeout_seconds=ollama_timeout_seconds,
+        )
+        if decision.source == "fallback":
+            sys.stdout.write(
+                f"WARNING: Difficulty routing skipped ({decision.error}).\n"
+                "Falling back to the configured model.\n\n"
+            )
+        else:
+            if adapter_name == "claude-code":
+                model = decision.claude_model
+                target = f"model {model}"
+            else:
+                codex_model = decision.codex_model or codex_model
+                codex_reasoning_effort = decision.codex_reasoning_effort
+                target = (
+                    f"model {codex_model or '(codex default)'}, "
+                    f"reasoning effort {codex_reasoning_effort}"
+                )
+            sys.stdout.write(f"Task difficulty: {decision.difficulty} -> {target}\n\n")
+        sys.stdout.flush()
+
     adapter = _get_adapter(
         adapter_name,
         cmd=claude_code_cmd,
         model=model,
         codex_cmd=codex_cmd,
         codex_model=codex_model,
+        codex_reasoning_effort=codex_reasoning_effort,
     )
     if adapter_name not in SYNTHETIC_ADAPTERS and not adapter.check_available():
         sys.stdout.write(

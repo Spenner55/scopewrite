@@ -229,6 +229,23 @@ reason in the approval prompt.
 approval prompts, so the bridge — and this policy — cannot intercept anything.
 The policy only governs prompts that are actually surfaced.
 
+#### Difficulty Routing
+
+ScopeWrite can ask a local Ollama model to rate each task's difficulty
+(`low` / `medium` / `high`) and route the run to a matching model tier instead
+of the static default: the Claude Code model for the `claude-code` adapter, or
+the model/reasoning effort for the `codex` adapter.
+
+```bash
+sw run task p1-t1 --route        # classify and route this run
+sw run task p1-t1 --no-route     # force routing off for this run
+```
+
+Routing is off by default; enable it permanently (and customize the tiers)
+under `router:` in config (see [Configuration](#configuration)). If Ollama is
+unreachable or returns an unusable rating, the run falls back to the
+configured model with a warning — classification never blocks execution.
+
 ### 6. Validate
 
 Run validation for a task:
@@ -397,6 +414,21 @@ agent:
   ollama_host: http://localhost:11434
   ollama_model: llama3
   claude_permission_mode: acceptEdits
+
+router:
+  # Ollama-powered task difficulty classifier + model router for sw run.
+  enabled: false
+  classifier_model: ""        # empty = agent.ollama_model
+  low:
+    claude_model: claude-haiku-4-5-20251001
+    codex_model: null         # null = Codex CLI default
+    codex_reasoning_effort: low
+  medium:
+    claude_model: claude-sonnet-4-6
+    codex_reasoning_effort: medium
+  high:
+    claude_model: claude-opus-4-8
+    codex_reasoning_effort: xhigh
 
 safety:
   require_blueprint_approval: true

@@ -357,11 +357,17 @@ def run_task_cmd(
         "--allow-dirty",
         help="Skip the clean working tree check (shows a warning).",
     ),
+    route: bool = typer.Option(
+        None,
+        "--route/--no-route",
+        help="Classify task difficulty with Ollama and route to the matching "
+        "model tier (overrides router.enabled from config).",
+    ),
 ) -> None:
     """Execute a specific task using an agent adapter."""
     if permission_mode is None:
         permission_mode = load_config().agent.claude_permission_mode
-    cmd_run_task(task_id, adapter, permission_mode, allow_dirty=allow_dirty)
+    cmd_run_task(task_id, adapter, permission_mode, allow_dirty=allow_dirty, route=route)
 
 
 @run_app.command("next")
@@ -377,11 +383,17 @@ def run_next_cmd(
         "--allow-dirty",
         help="Skip the clean working tree check (shows a warning).",
     ),
+    route: bool = typer.Option(
+        None,
+        "--route/--no-route",
+        help="Classify task difficulty with Ollama and route to the matching "
+        "model tier (overrides router.enabled from config).",
+    ),
 ) -> None:
     """Execute the next pending task."""
     if permission_mode is None:
         permission_mode = load_config().agent.claude_permission_mode
-    cmd_run_next(adapter, permission_mode, allow_dirty=allow_dirty)
+    cmd_run_next(adapter, permission_mode, allow_dirty=allow_dirty, route=route)
 
 
 @run_app.command("list")
