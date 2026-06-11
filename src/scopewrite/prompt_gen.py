@@ -251,7 +251,11 @@ def generate_prompt_for_task_id(
                 content = build_task_prompt(project_root, phase, plan_task, phases, blueprints)
                 return save_task_prompt(project_root, phase.id, task_id, content)
 
-    raise ValueError(f"Task '{task_id}' not found in plan.")
+    raise ValueError(
+        f"Task '{task_id}' not found in plan. "
+        "For a scoped-plan task, pass its plan: "
+        f"sw prompts generate {task_id} --plan .scopewrite/plans/<name>.yml"
+    )
 
 
 def generate_all_prompts(

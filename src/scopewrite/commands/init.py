@@ -51,7 +51,7 @@ def cmd_init(
     c.muted("  .scopewrite/           — project state")
     c.muted("  .scopewrite/config.yml — project config (safe defaults)")
     c.muted("  Run [bold]sw status[/bold] to see project state.")
-    c.muted("  Run [bold]sw new[/bold] to start a new app creation flow.")
+    c.muted("  Run [bold]sw scan[/bold] to detect the stack and validation commands.")
 
 
 def _ensure_git(root: Path) -> None:

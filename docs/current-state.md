@@ -1,6 +1,6 @@
 # ScopeWrite Current Repo State
 
-Last reviewed: 2026-06-09
+Last reviewed: 2026-06-10
 
 This document describes the current working tree. It is an implementation snapshot, not a product roadmap.
 
@@ -22,7 +22,7 @@ The repo currently has a functional end-to-end skeleton for:
 - Auditing task output through git diff and transcript display.
 - Committing task changes through a gated `sw commit task` flow.
 
-The automated test suite currently passes: `318 passed in 11.53s` from `python -m pytest`.
+The automated test suite currently passes: `845 passed` from `hatch run test`.
 
 ## Package Shape
 
@@ -60,18 +60,23 @@ Top-level commands:
 - `sw init` initializes `.scopewrite/` in an existing repo.
 - `sw new` runs the guided SaaS app creation flow.
 - `sw scaffold` creates a project directly from a stack preset.
-- `sw doctor` checks local tool availability.
+- `sw scan` detects stack files, languages, and likely validation commands.
+- `sw doctor` checks local tool availability (`--fix` repairs stale runs).
 - `sw status` shows profile, blueprint, plan, task, validation, and commit status.
-- `sw audit <task-id>` shows git changes and the last transcript for a task.
+- `sw commit-msg <task-id>` generates a commit message artifact.
+- `sw pr-desc <task-id>` generates a PR description artifact.
+- `sw history` shows the task lifecycle event ledger.
 
 Subcommands:
 
 - `sw templates list|show`
 - `sw blueprint generate|list|approve`
 - `sw plan generate|list|approve`
-- `sw prompts generate|list|show`
+- `sw task create|list|show|approve`
+- `sw prompts generate|list|show` (alias: `sw prompt`)
 - `sw run task|next|list`
 - `sw validate run|list`
+- `sw audit run|show`
 - `sw commit task|list`
 
 Project-root discovery is centralized in `scopewrite.commands._helpers.require_project_root`.
@@ -270,7 +275,11 @@ By default, validation uses `shlex.split` and `shell=False`. Shell features requ
 
 ### 7. Audit
 
-`sw audit <task-id>` displays:
+`sw audit run <task-id>` generates JSON and Markdown audit artifacts under
+`.scopewrite/audits/<task-id>/` and prints a verdict (`pass`, `needs_manual_review`,
+or `fail`) based on git changes, validation results, and the run transcript.
+
+`sw audit show <task-id>` displays the most recent audit, including:
 
 - `git status --short`
 - `git diff --stat HEAD`
@@ -282,7 +291,7 @@ Git read helpers now report non-zero git command failures instead of treating th
 
 ### 8. Commit
 
-`sw commit task <task-id>` verifies the task exists, builds or accepts a commit message, shows a categorized status summary, stages all changes with `git add -A`, commits them, and records the commit in SQLite.
+`sw commit task <task-id>` verifies the task exists, builds or accepts a commit message, shows a categorized file summary, then stages and commits only the in-scope changes: files matching the task's `allowed_files` (when defined), excluding ScopeWrite local state unless `--include-state` is passed, and refusing outright if any staged change matches `forbidden_files`. The commit is recorded in SQLite. With `safety.audit_before_commit_required=true` (default), the task must have a non-failing audit first (`--force` overrides with a warning).
 
 The default commit message is:
 
@@ -323,11 +332,11 @@ Networked Anthropic, Ollama, Claude Code, and Codex calls are not exercised as r
 - The default blueprint and plan generator is Ollama, so out-of-the-box generation requires a local Ollama server and model unless config or CLI flags select another generator.
 - Anthropic generation requires the `anthropic` Python package, `ANTHROPIC_API_KEY`, and network access.
 - Claude Code and Codex generator paths require those CLIs to be installed.
-- Task execution only supports the Claude Code adapter.
-- ScopeWrite does not yet bridge interactive agent approval prompts through stdin. `acceptEdits` handles file edits, but shell-command approvals can still require an interactive terminal unless `auto`/`bypassPermissions` or timeouts are configured.
+- Task execution supports the `claude-code`, `codex`, `manual` (prompt export), and `fake` (offline demo) adapters.
+- The approval bridge relays interactive agent approval prompts and checks requested commands against the permission policy (block-class commands are auto-denied). In `bypassPermissions` mode no prompts are emitted, so the bridge cannot intercept anything.
 - Validation is generic command execution; there is no preset-aware validation orchestration yet.
-- `sw commit task` stages all working tree changes, not only files related to a task.
-- Plan approval marks phases approved, but individual task approval remains stored as `approved = 0`; the current run gate checks plan approval rather than per-task approval.
+- `sw commit task` is path-scoped: it honors `allowed_files`/`forbidden_files` and excludes local state unless `--include-state` is passed.
+- Run execution is gated on per-task approval: `sw run` requires an approved task YAML (`sw task approve <task-id>`) in addition to an approved plan and a generated prompt.
 
 ## Manual Approval Bridge — CLI Verification Notes
 

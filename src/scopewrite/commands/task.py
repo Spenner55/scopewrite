@@ -7,16 +7,21 @@ from typing import Optional
 import typer
 import yaml
 
+from pathlib import Path
+
 from scopewrite import console as c
 from scopewrite.commands._helpers import require_project_root
 from scopewrite.console import console
+from scopewrite.git_utils import git_commit_paths_if_changed
 from scopewrite.planner import (
     is_plan_approved,
+    list_scoped_plans,
     load_plan,
     load_scoped_plan,
     resolve_scoped_plan_path,
 )
 from scopewrite.scanner import load_scan_result
+from scopewrite.state import STATE_DIR
 from scopewrite.tasks import (
     approve_task,
     create_tasks_from_plan,
@@ -93,6 +98,7 @@ def cmd_task_create(task_id: Optional[str] = None, plan: Optional[str] = None) -
         c.muted(f"Skipped {len(skipped)} existing: {', '.join(skipped)}")
 
     if created:
+        _auto_commit(project_root, "Task files added", [f"{STATE_DIR}/tasks"])
         c.muted("\nEdit task files to add goals, allowed/forbidden files, and audit checklist.")
         c.muted("Then run:  sw task approve <task-id>")
 
@@ -155,4 +161,33 @@ def cmd_task_approve(task_id: str) -> None:
         raise typer.Exit(1) from exc
 
     c.success(f"Task '{task_id}' approved: {task.title}")
-    c.muted(f"Next: sw run task {task_id}")
+    _auto_commit(project_root, f"Task approved: {task_id}", [f"{STATE_DIR}/tasks"])
+    prompts_cmd = f"sw prompts generate {task_id}"
+    scoped_rel = _scoped_plan_for_task(project_root, task_id)
+    if scoped_rel is not None:
+        prompts_cmd += f" --plan {scoped_rel}"
+    c.muted(f"Next: {prompts_cmd}   then  sw run task {task_id}")
+
+
+def _scoped_plan_for_task(project_root: Path, task_id: str) -> Optional[Path]:
+    """Relative path of the scoped plan containing task_id, or None for main-plan tasks."""
+    phases = load_plan(project_root) or []
+    if any(t.id == task_id for ph in phases for t in ph.tasks):
+        return None
+    for scoped in list_scoped_plans(project_root):
+        if any(t.id == task_id for ph in scoped.phases for t in ph.tasks):
+            return scoped.path.relative_to(project_root)
+    return None
+
+
+def _auto_commit(project_root: Path, message: str, paths: list[str]) -> None:
+    try:
+        sha = git_commit_paths_if_changed(project_root, paths, message)
+    except RuntimeError as exc:
+        c.warn(f"Automatic git commit failed: {exc}")
+        return
+
+    if sha:
+        c.success(f"Committed: {message} \\[{sha}]")
+    else:
+        c.muted("No git changes to commit.")

@@ -63,6 +63,8 @@ def cmd_validate_run(task_id: Optional[str], cmd: Optional[str]) -> None:
             raise typer.Exit(exit_code)
 
     c.success("Validation passed.")
+    if task_id:
+        c.muted(f"Next: sw audit run {task_id}")
 
 
 def _resolve_validation_commands(

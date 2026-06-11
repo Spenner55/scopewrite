@@ -433,7 +433,7 @@ def commit_task_cmd(
     include_state: bool = typer.Option(
         False,
         "--include-state",
-        help="Also commit ScopeWrite local state files (state.db, transcripts, prompts)",
+        help="Also commit ScopeWrite local execution state (state.db, transcripts, prompts, history, audits, …)",
     ),
 ) -> None:
     """Stage and commit changes for a task."""

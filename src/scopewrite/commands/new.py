@@ -159,9 +159,12 @@ def cmd_new(
     console.print(f"  cd {project_dir.name}")
     console.print("  cat README.md           # setup instructions")
     console.print("  sw status               # project state")
-    console.print("  sw templates list       # stack details")
+    console.print("  sw blueprint generate   # generate blueprints from your intake")
     console.print()
-    c.muted("Next step: review blueprints in .scopewrite/blueprints/ once generated.")
+    c.muted(
+        "Next: [bold]sw blueprint generate[/bold], review .scopewrite/blueprints/, "
+        "then [bold]sw blueprint approve --all[/bold]."
+    )
 
 
 def _auto_commit(project_dir: Path, message: str) -> None:
@@ -172,6 +175,6 @@ def _auto_commit(project_dir: Path, message: str) -> None:
         return
 
     if sha:
-        c.success(f"Committed: {message} [{sha}]")
+        c.success(f"Committed: {message} \\[{sha}]")
     else:
         c.muted("No git changes to commit.")

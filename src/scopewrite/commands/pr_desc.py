@@ -36,4 +36,7 @@ def cmd_pr_desc(task_id: str, force: bool = False) -> None:
     console.print(result.body)
     c.muted(f"Saved:  {result.artifact_path}")
     console.print()
-    c.muted("Review the description above, then open a PR manually.")
+    c.muted(
+        f"Review the description above. Commit with: sw commit task {task_id}, "
+        "then open a PR manually."
+    )

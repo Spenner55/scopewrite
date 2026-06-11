@@ -85,7 +85,7 @@ def cmd_prompts_generate(task_id: str | None = None, plan: str | None = None) ->
 
     console.print()
     c.success(f"{len(written)} prompt file(s) written to {out_dir}/")
-    c.muted("Next: sw prompt list  or  sw prompt show <task-id>")
+    c.muted("Review with: sw prompt show <task-id>   Then: sw run task <task-id>  (or sw run next)")
 
 
 def cmd_prompts_list() -> None:

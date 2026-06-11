@@ -51,6 +51,10 @@ class TestExtractSha:
         output = "[main abc1234] feat(p1-t1): do the thing\n 1 file changed"
         assert _extract_sha(output) == "abc1234"
 
+    def test_parses_sha_from_root_commit_output(self):
+        output = "[main (root-commit) abc1234] Initial commit\n 17 files changed"
+        assert _extract_sha(output) == "abc1234"
+
     def test_returns_empty_string_on_no_match(self):
         assert _extract_sha("unexpected output") == ""
 
@@ -165,6 +169,47 @@ class TestCallOllama:
         with patch("scopewrite.git_utils.urllib.request.urlopen", side_effect=err):
             with pytest.raises(RuntimeError, match="model failed"):
                 _call_ollama("hello", "http://localhost:11434", "llama3")
+
+    def test_disables_thinking_in_payload(self):
+        import io
+        import json
+
+        captured: list[dict] = []
+
+        def fake_urlopen(req, timeout):
+            captured.append(json.loads(req.data.decode()))
+            return io.BytesIO(b'{"response": "feat/auth"}')
+
+        with patch("scopewrite.git_utils.urllib.request.urlopen", side_effect=fake_urlopen):
+            result = _call_ollama("hello", "http://localhost:11434", "llama3")
+        assert result == "feat/auth"
+        assert captured[0]["think"] is False
+
+    def test_retries_without_think_when_server_rejects_it(self):
+        import io
+        import json
+        from urllib.error import HTTPError
+
+        calls: list[dict] = []
+
+        def fake_urlopen(req, timeout):
+            payload = json.loads(req.data.decode())
+            calls.append(payload)
+            if "think" in payload:
+                raise HTTPError(
+                    "http://localhost:11434/api/generate",
+                    400,
+                    "bad request",
+                    {},
+                    io.BytesIO(b'{"error":"model does not support think"}'),
+                )
+            return io.BytesIO(b'{"response": "feat/auth"}')
+
+        with patch("scopewrite.git_utils.urllib.request.urlopen", side_effect=fake_urlopen):
+            result = _call_ollama("hello", "http://localhost:11434", "llama3")
+        assert result == "feat/auth"
+        assert len(calls) == 2
+        assert "think" not in calls[1]
 
 
 class TestGitStatusDetailed:

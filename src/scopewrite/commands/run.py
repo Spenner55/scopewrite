@@ -147,13 +147,13 @@ def cmd_run_task(
     if exit_code == 0:
         if adapter == "manual":
             c.success(f"Task {task_id} prompt exported.")
-            c.muted("Run the agent manually using the exported file, then validate.")
+            c.muted(f"Run the agent manually using the exported file, then: sw validate run {task_id}")
         elif adapter == "fake":
             c.success(f"Task {task_id} fake run complete.")
-            c.muted("Next: sw validate  or  sw audit")
+            c.muted(f"Next: sw validate run {task_id}  then  sw audit run {task_id}")
         else:
             c.success(f"Task {task_id} completed successfully.")
-            c.muted("Next: sw run next  or  sw run list")
+            c.muted(f"Next: sw validate run {task_id}  then  sw audit run {task_id}")
     else:
         c.error(f"Task {task_id} exited with code {exit_code}.")
         raise typer.Exit(exit_code)
