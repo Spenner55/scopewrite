@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, Optional
 from scopewrite.blueprint import save_blueprint, stream_generation
 from scopewrite.db.schema import connect
 from scopewrite.ledger import record as _ledger_record
+from scopewrite.permission_policy import check_command
 from scopewrite.planner import load_approved_blueprints
 from scopewrite.redaction import redact
 from scopewrite.state import STATE_DIR
@@ -35,12 +36,23 @@ _BLUEPRINT_CONTEXT_MAX_CHARS = 6000
 
 @dataclass
 class CriterionResult:
-    """Outcome of one acceptance-criteria command."""
+    """Outcome of one acceptance-criteria command.
+
+    A command that the permission policy blocks is never executed: it is
+    recorded as a failed criterion with blocked=True and policy_reason set.
+    """
 
     cmd: str
     exit_code: int
     passed: bool
     output_tail: str = ""
+    blocked: bool = False
+    policy_reason: str = ""
+
+
+# Exit code used when the permission policy blocks a command before it runs.
+# 126 is the conventional shell code for "command found but not executable".
+_POLICY_BLOCKED_EXIT = 126
 
 
 @dataclass
@@ -63,9 +75,29 @@ def run_acceptance_criteria(
     cmds: list[str],
     timeout_seconds: int = 300,
 ) -> list[CriterionResult]:
-    """Run each acceptance command with the shell from the project root."""
+    """Run each acceptance command with the shell from the project root.
+
+    Each command is first checked against the shared permission policy. A
+    block-class command (e.g. ``curl … | sh``, ``git push --force``) is failed
+    without ever reaching ``subprocess.run`` — these commands come from project
+    config and run with every approval bypassed under ``sw auto``, so they get
+    the same rule table the agent bridge and validator use.
+    """
     results: list[CriterionResult] = []
     for cmd in cmds:
+        decision = check_command(cmd)
+        if decision.verdict == "block":
+            results.append(
+                CriterionResult(
+                    cmd=cmd,
+                    exit_code=_POLICY_BLOCKED_EXIT,
+                    passed=False,
+                    output_tail=f"[BLOCKED by permission policy: {decision.reason}]",
+                    blocked=True,
+                    policy_reason=decision.reason,
+                )
+            )
+            continue
         try:
             proc = subprocess.run(
                 cmd,
@@ -273,8 +305,13 @@ def save_judge_report(
     if verdict.criteria:
         lines += ["", "## Acceptance criteria", ""]
         for result in verdict.criteria:
-            mark = "PASS" if result.passed else "FAIL"
-            lines.append(f"- `{result.cmd}` — {mark} (exit {result.exit_code})")
+            mark = "BLOCKED" if result.blocked else ("PASS" if result.passed else "FAIL")
+            detail = (
+                f"policy: {result.policy_reason}"
+                if result.blocked
+                else f"exit {result.exit_code}"
+            )
+            lines.append(f"- `{result.cmd}` — {mark} ({detail})")
             if not result.passed and result.output_tail:
                 lines += ["", "  ```", *(
                     f"  {out_line}" for out_line in result.output_tail.splitlines()[-20:]

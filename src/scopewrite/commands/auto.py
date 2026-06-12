@@ -233,14 +233,26 @@ def _judge_completion(
         )
         failed = [r for r in results if not r.passed]
         for result in results:
-            mark = "[green]PASS[/green]" if result.passed else "[red]FAIL[/red]"
-            console.print(f"  {mark}  {result.cmd}")
+            if result.blocked:
+                mark = "[red]BLOCKED[/red]"
+                console.print(f"  {mark}  {result.cmd}  [dim]({result.policy_reason})[/dim]")
+            else:
+                mark = "[green]PASS[/green]" if result.passed else "[red]FAIL[/red]"
+                console.print(f"  {mark}  {result.cmd}")
         console.print()
         return CompletionVerdict(
             complete=not failed,
             source="criteria",
             summary=f"{len(results) - len(failed)}/{len(results)} acceptance criteria passed.",
-            gaps=[f"Make acceptance criterion pass: {r.cmd}" for r in failed],
+            gaps=[
+                (
+                    f"Acceptance command blocked by permission policy "
+                    f"({r.policy_reason}); remove or fix it in auto.acceptance_cmds: {r.cmd}"
+                    if r.blocked
+                    else f"Make acceptance criterion pass: {r.cmd}"
+                )
+                for r in failed
+            ],
             criteria=results,
         )
 

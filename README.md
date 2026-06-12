@@ -355,9 +355,16 @@ command against ScopeWrite's permission policy: block-class commands (e.g.
 ask-class commands (package installs, `sudo`, network fetches) show the policy
 reason in the approval prompt.
 
+The same policy table also guards config-supplied commands that ScopeWrite
+runs itself: validator commands and the `auto.acceptance_cmds` that `sw auto`
+executes between iterations. A block-class acceptance command is failed
+without ever running, so a fat-fingered or malicious entry cannot slip through
+the otherwise fully auto-approved loop.
+
 **Known limitation:** in `bypassPermissions` mode the agent never emits
 approval prompts, so the bridge — and this policy — cannot intercept anything.
-The policy only governs prompts that are actually surfaced.
+The policy only governs prompts that are actually surfaced (and the
+config-supplied commands ScopeWrite runs directly).
 
 #### Difficulty Routing
 

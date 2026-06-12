@@ -62,6 +62,12 @@ agent emits no prompts, so the bridge has nothing to intercept — that mode is 
 externally sandboxed or trusted environments.) The detailed design lives in
 [manual-approval-bridge-blueprint.md](manual-approval-bridge-blueprint.md).
 
+The same permission policy is the single rule table for every command ScopeWrite runs on the user's
+behalf: the validator, the agent approval bridge, and the `auto.acceptance_cmds` that the autonomous
+`sw auto` loop runs between iterations. Acceptance commands come from project config and execute with
+every approval bypassed, so each is checked first — a block-class command is recorded as a failed
+criterion and never reaches the shell.
+
 ## Data integrity
 
 Database writes go through a shared `db_transaction()` helper, and the schema carries a
